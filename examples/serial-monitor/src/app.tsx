@@ -1,4 +1,4 @@
-import { useSerialPort } from "../../../src/";
+import { useSerialPort } from "react-web-serial";
 
 function App() {
 	const {
