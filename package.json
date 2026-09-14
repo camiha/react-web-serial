@@ -17,7 +17,7 @@
 		"dist"
 	],
 	"scripts": {
-		"build": "tsc -p tsconfig.app.json",
+		"build": "rm -rf dist && tsc -p tsconfig.app.json",
 		"lint": "biome check .",
 		"lint:fix": "biome check . --write",
 		"prepublishOnly": "pnpm build",
