@@ -1,5 +1,9 @@
 import { useState } from "react";
-import { type SerialReceivedDataEntry, useSerialPort } from "react-web-serial";
+import {
+	type SerialReceivedDataEntry,
+	useSerialConnection,
+	useSerialData,
+} from "react-web-serial";
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200];
 
@@ -10,6 +14,37 @@ const formatValue = (entry: SerialReceivedDataEntry) =>
 				byte.toString(16).padStart(2, "0"),
 			).join(" ");
 
+// NOTE: only this component subscribes to receivedData, so the controls above
+// it are not re-rendered on every flush while reading.
+function ReceivedList() {
+	const { receivedData, clearReceivedData } = useSerialData();
+	return (
+		<>
+			<p>
+				<button
+					type="button"
+					onClick={clearReceivedData}
+					disabled={receivedData.length === 0}
+				>
+					Clear Received Data
+				</button>
+			</p>
+			{receivedData.length > 0 && (
+				<ul>
+					{receivedData.map((entry, index) => (
+						// NOTE: several chunks can share the same millisecond, so the
+						// timestamp alone is not a unique key.
+						// biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only and have no natural id
+						<li key={index}>
+							{entry.timestamp.toISOString()} - {formatValue(entry)}
+						</li>
+					))}
+				</ul>
+			)}
+		</>
+	);
+}
+
 function App() {
 	const [baudRate, setBaudRate] = useState(9600);
 	const {
@@ -19,7 +54,6 @@ function App() {
 		isReading,
 		isUserCancelled,
 		error,
-		receivedData,
 		connect,
 		disconnect,
 		write,
@@ -27,8 +61,7 @@ function App() {
 		stopReading,
 		getPorts,
 		clearError,
-		clearReceivedData,
-	} = useSerialPort({ options: { baudRate } });
+	} = useSerialConnection({ options: { baudRate } });
 
 	if (!isSerialSupported) {
 		return <p>Web Serial API is not supported in this browser.</p>;
@@ -119,27 +152,9 @@ function App() {
 				>
 					Stop Reading
 				</button>
-				<button
-					type="button"
-					onClick={clearReceivedData}
-					disabled={receivedData.length === 0}
-				>
-					Clear Received Data
-				</button>
 			</p>
 
-			{receivedData.length > 0 && (
-				<ul>
-					{receivedData.map((entry, index) => (
-						// NOTE: several chunks can share the same millisecond, so the
-						// timestamp alone is not a unique key.
-						// biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only and have no natural id
-						<li key={index}>
-							{entry.timestamp.toISOString()} - {formatValue(entry)}
-						</li>
-					))}
-				</ul>
-			)}
+			<ReceivedList />
 		</div>
 	);
 }

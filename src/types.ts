@@ -31,7 +31,7 @@ export interface StartReadingOptions {
 	onChunk?: (chunk: Uint8Array) => void;
 }
 
-export interface SerialPortState {
+export interface SerialConnectionState {
 	isSerialSupported: boolean;
 	status: SerialConnectionStatus;
 	port: SerialPortInfo | null;
@@ -39,13 +39,12 @@ export interface SerialPortState {
 	isConnected: boolean;
 	isUserCancelled: boolean;
 	isReading: boolean;
-	receivedData: SerialReceivedDataEntry[];
 	error: Error | null;
 }
 
 // NOTE: every action reports its outcome through its return value; `error`
 // keeps the last failure for display. The two serve different consumers.
-export interface SerialPortActions {
+export interface SerialConnectionActions {
 	connect: (params?: SerialConnectParams) => Promise<boolean>;
 	disconnect: () => Promise<boolean>;
 	write: (data: string | Uint8Array) => Promise<boolean>;
@@ -53,6 +52,24 @@ export interface SerialPortActions {
 	stopReading: () => Promise<void>;
 	getPorts: () => Promise<SerialPort[]>;
 	clearError: () => void;
+}
+
+// NOTE: connection status and actions only. Components that use this value
+// (useSerialConnection) are not re-rendered when receivedData changes.
+export interface SerialConnectionValue
+	extends SerialConnectionState,
+		SerialConnectionActions {}
+
+export interface SerialDataValue {
+	receivedData: SerialReceivedDataEntry[];
+	clearReceivedData: () => void;
+}
+
+export interface SerialPortState extends SerialConnectionState {
+	receivedData: SerialReceivedDataEntry[];
+}
+
+export interface SerialPortActions extends SerialConnectionActions {
 	clearReceivedData: () => void;
 }
 

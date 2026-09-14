@@ -5,13 +5,17 @@
 
 export type { SerialErrorCode } from "./errors";
 export { SerialError } from "./errors";
-export { useSerialPort } from "./hook";
+export { useSerialConnection, useSerialData, useSerialPort } from "./hook";
 export type { SerialProviderProps } from "./provider";
 export { SerialProvider } from "./provider";
 export type {
+	SerialConnectionActions,
+	SerialConnectionState,
 	SerialConnectionStatus,
+	SerialConnectionValue,
 	SerialConnectParams,
 	SerialDataMode,
+	SerialDataValue,
 	SerialPortActions,
 	SerialPortInfo,
 	SerialPortState,

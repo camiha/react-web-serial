@@ -5,9 +5,13 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import { SerialContext } from "./context";
+import { SerialConnectionContext, SerialDataContext } from "./context";
 import { initialStoreState, SerialStore } from "./store";
-import type { SerialPortInfo, UseSerialPortReturn } from "./types";
+import type {
+	SerialConnectionValue,
+	SerialDataValue,
+	SerialPortInfo,
+} from "./types";
 
 export interface SerialProviderProps {
 	children: ReactNode;
@@ -43,7 +47,9 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 		};
 	}, [store]);
 
-	const contextValue = useMemo<UseSerialPortReturn>(
+	// NOTE: keyed on the connection fields only, so its identity survives a
+	// receivedData flush and connection-only consumers are left alone.
+	const connection = useMemo<SerialConnectionValue>(
 		() => ({
 			isSerialSupported,
 			status: state.status,
@@ -52,7 +58,6 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 			isConnected: state.status === "connected",
 			isUserCancelled: state.isUserCancelled,
 			isReading: state.isReading,
-			receivedData: state.receivedData,
 			error: state.error,
 			connect: store.connect,
 			disconnect: store.disconnect,
@@ -61,16 +66,33 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 			stopReading: store.stopReading,
 			getPorts: store.getPorts,
 			clearError: store.clearError,
+		}),
+		[
+			store,
+			isSerialSupported,
+			state.status,
+			state.port,
+			state.isUserCancelled,
+			state.isReading,
+			state.error,
+		],
+	);
+
+	const data = useMemo<SerialDataValue>(
+		() => ({
+			receivedData: state.receivedData,
 			clearReceivedData: store.clearReceivedData,
 		}),
-		[store, state, isSerialSupported],
+		[store, state.receivedData],
 	);
 
 	// NOTE: <Context> as a provider is React 19 only. Use <Context.Provider> to
 	// keep React 18 support (see peerDependencies).
 	return (
-		<SerialContext.Provider value={contextValue}>
-			{children}
-		</SerialContext.Provider>
+		<SerialConnectionContext.Provider value={connection}>
+			<SerialDataContext.Provider value={data}>
+				{children}
+			</SerialDataContext.Provider>
+		</SerialConnectionContext.Provider>
 	);
 };

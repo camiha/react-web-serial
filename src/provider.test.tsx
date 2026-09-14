@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode, useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useSerialPort } from "./hook";
+import { useSerialConnection, useSerialData, useSerialPort } from "./hook";
 import { SerialProvider } from "./provider";
 import { FakeSerialPort } from "./test/fake-serial-port";
 import type { UseSerialPortParams } from "./types";
@@ -387,6 +387,91 @@ describe("SerialProvider", () => {
 			try {
 				expect(() => render(<Consumer />)).toThrow(
 					"useSerialPort must be used within a SerialProvider",
+				);
+			} finally {
+				spy.mockRestore();
+			}
+		});
+	});
+
+	describe("useSerialConnection and useSerialData", () => {
+		const ConnectionOnly = ({ renders }: { renders: { count: number } }) => {
+			const { status, connect, startReading } = useSerialConnection({
+				options: { baudRate: 9600 },
+			});
+			renders.count++;
+			return (
+				<div>
+					<span data-testid="connection-status">{status}</span>
+					<button type="button" onClick={() => void connect()}>
+						connect-only
+					</button>
+					<button type="button" onClick={() => startReading()}>
+						read-only
+					</button>
+				</div>
+			);
+		};
+		const DataOnly = ({ renders }: { renders: { count: number } }) => {
+			const { receivedData } = useSerialData();
+			renders.count++;
+			return <span data-testid="data-count">{receivedData.length}</span>;
+		};
+
+		it("does not re-render connection-only consumers when receivedData changes", async () => {
+			const port = new FakeSerialPort();
+			installSerial(port);
+			const connectionRenders = { count: 0 };
+			const dataRenders = { count: 0 };
+			render(
+				<SerialProvider>
+					<ConnectionOnly renders={connectionRenders} />
+					<DataOnly renders={dataRenders} />
+				</SerialProvider>,
+			);
+
+			await click("connect-only");
+			await expectText("connection-status", "connected");
+			await click("read-only");
+			await waitFor(() => expect(connectionRenders.count).toBeGreaterThan(0));
+			const connectionBefore = connectionRenders.count;
+			const dataBefore = dataRenders.count;
+
+			for (const chunk of ["a", "b", "c"]) {
+				await act(async () => {
+					port.emit(chunk);
+				});
+				await new Promise((r) => setTimeout(r, 30));
+			}
+			await expectText("data-count", "3");
+
+			expect(dataRenders.count).toBeGreaterThan(dataBefore);
+			expect(connectionRenders.count).toBe(connectionBefore);
+		});
+
+		it("useSerialPort combines both and applies the hook params", async () => {
+			const port = new FakeSerialPort();
+			installSerial(port);
+			renderConsumer({ options: { baudRate: 19200 } });
+			await click("connect");
+			await expectText("isConnected", "true");
+			expect(port.openCalls).toEqual([{ baudRate: 19200 }]);
+			await click("startReading");
+			await act(async () => {
+				port.emit("x");
+			});
+			await expectText("receivedData", JSON.stringify(["x"]));
+		});
+
+		it("throw when used outside SerialProvider", () => {
+			const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+			try {
+				const renders = { count: 0 };
+				expect(() => render(<ConnectionOnly renders={renders} />)).toThrow(
+					"useSerialConnection must be used within a SerialProvider",
+				);
+				expect(() => render(<DataOnly renders={renders} />)).toThrow(
+					"useSerialData must be used within a SerialProvider",
 				);
 			} finally {
 				spy.mockRestore();

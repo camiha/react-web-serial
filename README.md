@@ -104,6 +104,23 @@ useEffect(() => {
 }, [connect, getPorts]);
 ```
 
+### Keeping connection-only components out of the data updates
+
+While reading, `receivedData` is republished up to about 60 times per second, and every component that calls `useSerialPort` re-renders with it. Components that only need the connection (a toolbar, a status line) can use `useSerialConnection` instead; components that show the data use `useSerialData`. Both read the same store snapshot, so they never disagree.
+
+```tsx
+const Toolbar = () => {
+  const { status, connect, disconnect } = useSerialConnection({ options: { baudRate: 9600 } });
+  // not re-rendered when data arrives
+  ...
+};
+
+const Log = () => {
+  const { receivedData, clearReceivedData } = useSerialData();
+  ...
+};
+```
+
 ## API
 
 ### `<SerialProvider>`
@@ -115,6 +132,16 @@ Context provider. Wrap your app or component tree with this. The serial state li
 ```
 
 ### `useSerialPort(params?)`
+
+Returns the connection state and actions together with the received data (everything listed under State and Actions below). Re-renders on every change, including data flushes.
+
+### `useSerialConnection(params?)`
+
+Same parameters as `useSerialPort`. Returns the State and Actions below except `receivedData` and `clearReceivedData`. Not re-rendered when `receivedData` changes.
+
+### `useSerialData()`
+
+Returns `{ receivedData, clearReceivedData }`.
 
 #### Parameters
 
@@ -138,7 +165,7 @@ All parameters are optional defaults. An argument passed to `connect()` or `star
 | `port` | `SerialPortInfo \| null` | Connected port (exposes `getInfo` and `forget`) |
 | `isUserCancelled` | `boolean` | User dismissed the port selection dialog on the last `connect()` |
 | `isReading` | `boolean` | A read loop is running |
-| `receivedData` | `SerialReceivedDataEntry[]` | Received data buffer |
+| `receivedData` | `SerialReceivedDataEntry[]` | Received data buffer (`useSerialPort` / `useSerialData`) |
 | `error` | `Error \| null` | Last error, kept for display until cleared or the next successful action |
 
 #### Actions
@@ -154,7 +181,7 @@ Every action reports its outcome through its return value; `error` additionally 
 | `stopReading` | `() => Promise<void>` | Stop the read loop and release the reader |
 | `getPorts` | `() => Promise<SerialPort[]>` | Ports the user has already granted access to |
 | `clearError` | `() => void` | Clear `error` |
-| `clearReceivedData` | `() => void` | Clear the received data buffer |
+| `clearReceivedData` | `() => void` | Clear the received data buffer (`useSerialPort` / `useSerialData`) |
 
 ### Types
 

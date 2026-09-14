@@ -1,7 +1,15 @@
-import { useCallback, useContext, useEffect, useRef } from "react";
-import { SerialContext } from "./context";
+import {
+	type Context,
+	useCallback,
+	useContext,
+	useEffect,
+	useRef,
+} from "react";
+import { SerialConnectionContext, SerialDataContext } from "./context";
 import type {
+	SerialConnectionValue,
 	SerialConnectParams,
+	SerialDataValue,
 	StartReadingOptions,
 	UseSerialPortParams,
 	UseSerialPortReturn,
@@ -13,13 +21,22 @@ const withoutUndefined = <T extends object>(value: T): Partial<T> =>
 		Object.entries(value).filter(([, v]) => v !== undefined),
 	) as Partial<T>;
 
-export const useSerialPort = (
-	params: UseSerialPortParams = {},
-): UseSerialPortReturn => {
-	const context = useContext(SerialContext);
-	if (!context) {
-		throw new Error("useSerialPort must be used within a SerialProvider");
+const useRequiredContext = <T>(
+	context: Context<T | undefined>,
+	hookName: string,
+): T => {
+	const value = useContext(context);
+	if (!value) {
+		throw new Error(`${hookName} must be used within a SerialProvider`);
 	}
+	return value;
+};
+
+const useConnection = (
+	params: UseSerialPortParams,
+	hookName: string,
+): SerialConnectionValue => {
+	const connection = useRequiredContext(SerialConnectionContext, hookName);
 
 	// NOTE: keep the latest params in a ref so that connect/startReading stay
 	// referentially stable even when callers pass inline option literals. The
@@ -31,7 +48,7 @@ export const useSerialPort = (
 	});
 
 	const { connect: contextConnect, startReading: contextStartReading } =
-		context;
+		connection;
 
 	// NOTE: the hook params are defaults; an argument overrides them field by
 	// field, so connect({ port }) still uses the hook's options.
@@ -57,5 +74,21 @@ export const useSerialPort = (
 		[contextStartReading],
 	);
 
-	return { ...context, connect, startReading };
+	return { ...connection, connect, startReading };
 };
+
+// NOTE: connection status and actions only. Components using this hook are
+// not re-rendered when receivedData changes.
+export const useSerialConnection = (
+	params: UseSerialPortParams = {},
+): SerialConnectionValue => useConnection(params, "useSerialConnection");
+
+export const useSerialData = (): SerialDataValue =>
+	useRequiredContext(SerialDataContext, "useSerialData");
+
+export const useSerialPort = (
+	params: UseSerialPortParams = {},
+): UseSerialPortReturn => ({
+	...useConnection(params, "useSerialPort"),
+	...useRequiredContext(SerialDataContext, "useSerialPort"),
+});
