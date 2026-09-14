@@ -6,15 +6,14 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { SerialContext } from "./context";
-import { initialState } from "./reducer";
-import { SerialStore } from "./store";
-import type { SerialContextValue, SerialPortInfo } from "./types";
+import { initialStoreState, SerialStore } from "./store";
+import type { SerialPortInfo, UseSerialPortReturn } from "./types";
 
 export interface SerialProviderProps {
 	children: ReactNode;
 }
 
-const getServerSnapshot = () => initialState;
+const getServerSnapshot = () => initialStoreState;
 const subscribeToNothing = () => () => {};
 const getServerAvailability = () => false;
 
@@ -44,21 +43,24 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 		};
 	}, [store]);
 
-	const contextValue = useMemo<SerialContextValue>(
+	const contextValue = useMemo<UseSerialPortReturn>(
 		() => ({
 			isAvailableSerialApi,
+			status: state.status,
 			port: state.port as SerialPortInfo | null,
-			isConnecting: state.isConnecting,
-			isConnected: state.isConnected,
+			isConnecting: state.status === "connecting",
+			isConnected: state.status === "connected",
 			isUserCancelled: state.isUserCancelled,
-			isSubscribing: state.isSubscribing,
+			isReading: state.isReading,
 			receivedData: state.receivedData,
 			error: state.error,
 			connect: store.connect,
 			disconnect: store.disconnect,
 			write: store.write,
-			startSubscribe: store.startSubscribe,
-			stopSubscribe: store.stopSubscribe,
+			startReading: store.startReading,
+			stopReading: store.stopReading,
+			getPorts: store.getPorts,
+			clearError: store.clearError,
 			clearReceivedData: store.clearReceivedData,
 		}),
 		[store, state, isAvailableSerialApi],

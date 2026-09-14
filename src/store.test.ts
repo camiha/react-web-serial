@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { SerialError } from "./errors";
 import { SerialStore } from "./store";
 import {
 	createFakeSerial,
@@ -10,18 +11,17 @@ import {
 } from "./test/fake-serial-port";
 
 const setup = (port: FakeSerialPort = new FakeSerialPort()) => {
-	const { serial, requestPort } = createFakeSerial(() =>
+	const { serial, requestPort, getPorts } = createFakeSerial(() =>
 		Promise.resolve(port.asSerialPort()),
 	);
 	// NOTE: flush immediately so data tests do not depend on the frame interval.
 	const store = new SerialStore({ serial, flushIntervalMs: 0 });
-	return { store, port, requestPort };
+	return { store, port, requestPort, getPorts };
 };
 
 const connected = async (port: FakeSerialPort = new FakeSerialPort()) => {
 	const ctx = setup(port);
-	await ctx.store.connect({ options: { baudRate: 9600 } });
-	expect(ctx.store.getSnapshot().isConnected).toBe(true);
+	expect(await ctx.store.connect({ options: { baudRate: 9600 } })).toBe(true);
 	return ctx;
 };
 
@@ -32,16 +32,23 @@ const receivedValues = (store: SerialStore) =>
 			entry.mode === "binary" ? Array.from(entry.value) : entry.value,
 		);
 
+const expectSerialError = (
+	error: Error | null,
+	code: SerialError["code"],
+): void => {
+	expect(error).toBeInstanceOf(SerialError);
+	expect((error as SerialError).code).toBe(code);
+};
+
 describe("SerialStore", () => {
 	describe("snapshot and subscription", () => {
-		it("starts with the initial reducer state", () => {
+		it("starts idle with an empty history", () => {
 			const { store } = setup();
 			expect(store.getSnapshot()).toEqual({
+				status: "idle",
 				port: null,
-				isConnecting: false,
-				isConnected: false,
+				isReading: false,
 				isUserCancelled: false,
-				isSubscribing: false,
 				receivedData: [],
 				error: null,
 			});
@@ -57,7 +64,7 @@ describe("SerialStore", () => {
 			const listener = vi.fn();
 			const unsubscribe = store.subscribe(listener);
 			await store.connect({ options: { baudRate: 9600 } });
-			expect(listener).toHaveBeenCalledTimes(2); // CONNECT_START, CONNECT_SUCCESS
+			expect(listener).toHaveBeenCalledTimes(2); // connecting, connected
 			unsubscribe();
 			await store.disconnect();
 			expect(listener).toHaveBeenCalledTimes(2);
@@ -70,61 +77,78 @@ describe("SerialStore", () => {
 	});
 
 	describe("connect", () => {
-		it("requests a port, opens it and becomes connected", async () => {
+		it("requests a port, opens it and resolves true", async () => {
 			const { store, port, requestPort } = setup();
-			await store.connect({
+			const statuses: string[] = [];
+			store.subscribe(() => statuses.push(store.getSnapshot().status));
+
+			const result = await store.connect({
 				options: { baudRate: 9600 },
 				requestOptions: { filters: [{ usbVendorId: 0x2341 }] },
 			});
+
+			expect(result).toBe(true);
 			expect(requestPort).toHaveBeenCalledWith({
 				filters: [{ usbVendorId: 0x2341 }],
 			});
 			expect(port.openCalls).toEqual([{ baudRate: 9600 }]);
+			expect(statuses).toEqual(["connecting", "connected"]);
 			expect(store.getSnapshot()).toMatchObject({
+				status: "connected",
 				port: port.asSerialPort(),
-				isConnecting: false,
-				isConnected: true,
 				error: null,
 			});
 		});
 
-		it("records an error without requesting a port when options are missing", async () => {
+		it("resolves false with options-required when options are missing", async () => {
 			const { store, requestPort } = setup();
-			await store.connect();
+			expect(await store.connect()).toBe(false);
 			expect(requestPort).not.toHaveBeenCalled();
-			expect(store.getSnapshot().error?.message).toBe(
-				"SerialOptions are required: pass to connect()",
-			);
+			expectSerialError(store.getSnapshot().error, "options-required");
 		});
 
-		it("records an error when the Web Serial API is not available", async () => {
+		it("resolves false with not-available when the Web Serial API is missing", async () => {
 			const store = new SerialStore({ serial: null });
-			await store.connect({ options: { baudRate: 9600 } });
-			expect(store.getSnapshot().isConnected).toBe(false);
-			expect(store.getSnapshot().error?.message).toBe(
-				"Web Serial API is not available in this browser",
-			);
+			expect(await store.connect({ options: { baudRate: 9600 } })).toBe(false);
+			expectSerialError(store.getSnapshot().error, "not-available");
 		});
 
-		it("sets isUserCancelled without an error when the chooser is dismissed", async () => {
+		it("resolves false and sets isUserCancelled without an error when the chooser is dismissed", async () => {
 			const { serial } = createFakeSerial(() =>
 				Promise.reject(userCancelledError()),
 			);
 			const store = new SerialStore({ serial });
-			await store.connect({ options: { baudRate: 9600 } });
+			expect(await store.connect({ options: { baudRate: 9600 } })).toBe(false);
 			expect(store.getSnapshot()).toMatchObject({
-				isConnecting: false,
+				status: "idle",
 				isUserCancelled: true,
 				error: null,
 			});
 		});
 
-		it("records the error when open fails", async () => {
+		it("clears isUserCancelled on the next connect", async () => {
+			let attempt = 0;
+			const port = new FakeSerialPort();
+			const { serial } = createFakeSerial(() =>
+				attempt++ === 0
+					? Promise.reject(userCancelledError())
+					: Promise.resolve(port.asSerialPort()),
+			);
+			const store = new SerialStore({ serial });
+			await store.connect({ options: { baudRate: 9600 } });
+			await store.connect({ options: { baudRate: 9600 } });
+			expect(store.getSnapshot()).toMatchObject({
+				status: "connected",
+				isUserCancelled: false,
+			});
+		});
+
+		it("resolves false and records the error when open fails", async () => {
 			const port = new FakeSerialPort();
 			port.failOpenWith = new DOMException("busy", "NetworkError");
 			const { store } = setup(port);
-			await store.connect({ options: { baudRate: 9600 } });
-			expect(store.getSnapshot().isConnected).toBe(false);
+			expect(await store.connect({ options: { baudRate: 9600 } })).toBe(false);
+			expect(store.getSnapshot().status).toBe("idle");
 			expect(store.getSnapshot().error?.message).toBe("busy");
 		});
 
@@ -136,44 +160,96 @@ describe("SerialStore", () => {
 			expect(store.getSnapshot().error?.message).toBe("Failed to connect");
 		});
 
-		it("ignores connect while already connected", async () => {
+		it("records invalid-state instead of reconnecting while connected", async () => {
 			const { store, requestPort } = await connected();
-			await store.connect({ options: { baudRate: 115200 } });
+			expect(await store.connect({ options: { baudRate: 115200 } })).toBe(
+				false,
+			);
 			expect(requestPort).toHaveBeenCalledTimes(1);
-			expect(store.getSnapshot().error).toBeNull();
+			expect(store.getSnapshot().status).toBe("connected");
+			expectSerialError(store.getSnapshot().error, "invalid-state");
+			expect(store.getSnapshot().error?.message).toBe(
+				"Cannot connect while connected",
+			);
 		});
 
-		it("ignores a second connect while one is in progress", async () => {
+		it("joins an in-flight connect instead of failing", async () => {
 			const port = new FakeSerialPort();
 			const gate = deferred<SerialPort>();
 			const { serial, requestPort } = createFakeSerial(() => gate.promise);
 			const store = new SerialStore({ serial });
+
 			const first = store.connect({ options: { baudRate: 9600 } });
-			await store.connect({ options: { baudRate: 115200 } });
+			const second = store.connect({ options: { baudRate: 115200 } });
+			expect(second).toBe(first);
+			expect(store.getSnapshot().error).toBeNull();
+
 			gate.resolve(port.asSerialPort());
-			await first;
+			expect(await Promise.all([first, second])).toEqual([true, true]);
 			expect(requestPort).toHaveBeenCalledTimes(1);
 			expect(port.openCalls).toEqual([{ baudRate: 9600 }]);
 		});
 
-		it("closes the port after open when disconnect was called while connecting", async () => {
+		it("clears an error recorded while connecting once the connection succeeds", async () => {
 			const port = new FakeSerialPort();
 			const gate = deferred<SerialPort>();
 			const { serial } = createFakeSerial(() => gate.promise);
 			const store = new SerialStore({ serial });
 
 			const connecting = store.connect({ options: { baudRate: 9600 } });
-			expect(store.getSnapshot().isConnecting).toBe(true);
-			await store.disconnect();
-			expect(store.getSnapshot().isConnecting).toBe(false);
+			expect(store.startReading()).toBe(false);
+			expectSerialError(store.getSnapshot().error, "not-connected");
 
 			gate.resolve(port.asSerialPort());
 			await connecting;
+			expect(store.getSnapshot()).toMatchObject({
+				status: "connected",
+				error: null,
+			});
+		});
+
+		it("opens a given port without calling requestPort", async () => {
+			const port = new FakeSerialPort();
+			const { store, requestPort } = setup(new FakeSerialPort());
+			expect(
+				await store.connect({
+					port: port.asSerialPort(),
+					options: { baudRate: 9600 },
+				}),
+			).toBe(true);
+			expect(requestPort).not.toHaveBeenCalled();
+			expect(port.openCalls).toEqual([{ baudRate: 9600 }]);
+			expect(store.getSnapshot().port).toBe(port.asSerialPort());
+		});
+
+		it("can open a given port even without a Serial instance", async () => {
+			const port = new FakeSerialPort();
+			const store = new SerialStore({ serial: null });
+			await store.connect({
+				port: port.asSerialPort(),
+				options: { baudRate: 9600 },
+			});
+			expect(store.getSnapshot().status).toBe("connected");
+		});
+
+		it("closes the port after open and resolves false when disconnect was called while connecting", async () => {
+			const port = new FakeSerialPort();
+			const gate = deferred<SerialPort>();
+			const { serial } = createFakeSerial(() => gate.promise);
+			const store = new SerialStore({ serial });
+
+			const connecting = store.connect({ options: { baudRate: 9600 } });
+			expect(store.getSnapshot().status).toBe("connecting");
+			expect(await store.disconnect()).toBe(true);
+			expect(store.getSnapshot().status).toBe("idle");
+
+			gate.resolve(port.asSerialPort());
+			expect(await connecting).toBe(false);
 			expect(port.openCalls).toHaveLength(1);
 			expect(port.isOpen).toBe(false);
 			expect(store.getSnapshot()).toMatchObject({
+				status: "idle",
 				port: null,
-				isConnected: false,
 				error: null,
 			});
 		});
@@ -191,32 +267,31 @@ describe("SerialStore", () => {
 	});
 
 	describe("disconnect", () => {
-		it("closes the port and drops it from the state", async () => {
+		it("closes the port, resolves true and returns to idle", async () => {
 			const { store, port } = await connected();
-			await store.disconnect();
+			const statuses: string[] = [];
+			store.subscribe(() => statuses.push(store.getSnapshot().status));
+			expect(await store.disconnect()).toBe(true);
+			expect(statuses).toEqual(["disconnecting", "idle"]);
 			expect(port.isOpen).toBe(false);
-			expect(store.getSnapshot()).toMatchObject({
-				port: null,
-				isConnected: false,
-				error: null,
-			});
+			expect(store.getSnapshot().port).toBeNull();
 		});
 
-		it("does nothing when not connected", async () => {
+		it("resolves true without calling close when not connected", async () => {
 			const { store, port } = setup();
-			await store.disconnect();
+			expect(await store.disconnect()).toBe(true);
 			expect(port.closeCallCount).toBe(0);
 		});
 
-		it("releases the reader before close while subscribing", async () => {
+		it("releases the reader before close while reading", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			expect(port.readable?.locked).toBe(true);
 			await store.disconnect();
 			expect(port.isOpen).toBe(false);
 			expect(store.getSnapshot()).toMatchObject({
-				isConnected: false,
-				isSubscribing: false,
+				status: "idle",
+				isReading: false,
 				error: null,
 			});
 		});
@@ -232,21 +307,21 @@ describe("SerialStore", () => {
 			expect(port.isOpen).toBe(false);
 		});
 
-		it("keeps the port with an error when close fails so it can be retried", async () => {
+		it("resolves false and stays connected when close fails so it can be retried", async () => {
 			const { store, port } = await connected();
 			port.failCloseWith = new DOMException("failed", "NetworkError");
-			await store.disconnect();
+			expect(await store.disconnect()).toBe(false);
 			expect(store.getSnapshot()).toMatchObject({
+				status: "connected",
 				port: port.asSerialPort(),
-				isConnected: true,
 				error: expect.objectContaining({ message: "failed" }),
 			});
 
 			port.failCloseWith = undefined;
-			await store.disconnect();
+			expect(await store.disconnect()).toBe(true);
 			expect(store.getSnapshot()).toMatchObject({
+				status: "idle",
 				port: null,
-				isConnected: false,
 				error: null,
 			});
 		});
@@ -260,45 +335,58 @@ describe("SerialStore", () => {
 
 		it("joins concurrent disconnect calls and closes once", async () => {
 			const { store, port } = await connected();
-			await Promise.all([store.disconnect(), store.disconnect()]);
+			expect(
+				await Promise.all([store.disconnect(), store.disconnect()]),
+			).toEqual([true, true]);
 			expect(port.closeCallCount).toBe(1);
-			expect(store.getSnapshot().isConnected).toBe(false);
+		});
+
+		it("rejects writes and connects while disconnecting", async () => {
+			const { store, requestPort } = await connected();
+			const closing = store.disconnect();
+			expect(await store.write("late")).toBe(false);
+			expect(await store.connect({ options: { baudRate: 9600 } })).toBe(false);
+			expect(store.getSnapshot().error?.message).toBe(
+				"Cannot connect while disconnecting",
+			);
+			expect(requestPort).toHaveBeenCalledTimes(1);
+			await closing;
 		});
 	});
 
 	describe("device removal", () => {
-		it("resets the connection on the disconnect event", async () => {
+		it("returns to idle and drops the port on the disconnect event", async () => {
 			const { store, port } = await connected();
 			port.simulateDeviceRemoval();
 			expect(store.getSnapshot()).toMatchObject({
+				status: "idle",
 				port: null,
-				isConnected: false,
-				isSubscribing: false,
+				isReading: false,
 			});
 		});
 
 		it("ends the read loop on removal without recording the read failure", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			port.simulateDeviceRemoval();
 			await flushMicrotasks();
 			expect(store.getSnapshot()).toMatchObject({
-				isConnected: false,
-				isSubscribing: false,
+				status: "idle",
+				isReading: false,
 				error: null,
 			});
 		});
 
 		it("keeps a read error that preceded the disconnect event", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			port.failReadable(new DOMException("lost", "NetworkError"));
 			await flushMicrotasks();
 			expect(store.getSnapshot().error?.message).toBe("lost");
 
 			port.dispatchEvent(new Event("disconnect"));
 			expect(store.getSnapshot()).toMatchObject({
-				isConnected: false,
+				status: "idle",
 				error: expect.objectContaining({ message: "lost" }),
 			});
 		});
@@ -307,14 +395,13 @@ describe("SerialStore", () => {
 			const { store, port } = await connected();
 			port.simulateDeviceRemoval();
 			expect(await store.write("x")).toBe(false);
-			expect(store.getSnapshot().error?.message).toBe("Port is not writable");
+			expectSerialError(store.getSnapshot().error, "not-writable");
 		});
 
 		it("can connect again after removal", async () => {
 			const { store, port } = await connected();
 			port.simulateDeviceRemoval();
-			await store.connect({ options: { baudRate: 9600 } });
-			expect(store.getSnapshot().isConnected).toBe(true);
+			expect(await store.connect({ options: { baudRate: 9600 } })).toBe(true);
 		});
 
 		it("ignores events from a port that disconnect() already closed", async () => {
@@ -335,15 +422,15 @@ describe("SerialStore", () => {
 			expect(before.port).toBe(second.asSerialPort());
 		});
 
-		it("does not report a close failure when the device was removed during close", async () => {
+		it("resolves disconnect with true when the device was removed during close", async () => {
 			const { store, port } = await connected();
 			port.failCloseWith = new DOMException("gone", "NetworkError");
 			const closing = store.disconnect();
 			port.simulateDeviceRemoval();
-			await closing;
+			expect(await closing).toBe(true);
 			expect(store.getSnapshot()).toMatchObject({
+				status: "idle",
 				port: null,
-				isConnected: false,
 				error: null,
 			});
 		});
@@ -363,10 +450,10 @@ describe("SerialStore", () => {
 			expect(port.writable?.locked).toBe(false);
 		});
 
-		it("resolves false and records an error when not connected", async () => {
+		it("resolves false with not-writable when not connected", async () => {
 			const { store } = setup();
 			expect(await store.write("x")).toBe(false);
-			expect(store.getSnapshot().error?.message).toBe("Port is not writable");
+			expectSerialError(store.getSnapshot().error, "not-writable");
 		});
 
 		it("serializes concurrent writes in call order", async () => {
@@ -385,7 +472,7 @@ describe("SerialStore", () => {
 			port.failWriteWith = new Error("write failed");
 			expect(await store.write("a")).toBe(false);
 			expect(store.getSnapshot().error?.message).toBe("write failed");
-			expect(store.getSnapshot().isConnected).toBe(true);
+			expect(store.getSnapshot().status).toBe("connected");
 
 			port.failWriteWith = undefined;
 			expect(await store.write("b")).toBe(true);
@@ -400,11 +487,11 @@ describe("SerialStore", () => {
 		});
 	});
 
-	describe("startSubscribe and stopSubscribe", () => {
-		it("decodes received chunks as text entries", async () => {
+	describe("startReading and stopReading", () => {
+		it("returns true and decodes received chunks as text entries", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
-			expect(store.getSnapshot().isSubscribing).toBe(true);
+			expect(store.startReading()).toBe(true);
+			expect(store.getSnapshot().isReading).toBe(true);
 			port.emit("hel");
 			port.emit("lo");
 			await vi.waitFor(() =>
@@ -418,7 +505,7 @@ describe("SerialStore", () => {
 
 		it("keeps an incomplete multi-byte sequence until the rest arrives", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			const bytes = new TextEncoder().encode("é");
 			port.emit(bytes.slice(0, 1));
 			port.emit(bytes.slice(1));
@@ -427,19 +514,17 @@ describe("SerialStore", () => {
 
 		it("flushes the decoder when the stream ends", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			port.emit(new TextEncoder().encode("é").slice(0, 1));
 			port.endReadable();
-			await vi.waitFor(() =>
-				expect(store.getSnapshot().isSubscribing).toBe(false),
-			);
+			await vi.waitFor(() => expect(store.getSnapshot().isReading).toBe(false));
 			expect(receivedValues(store)).toEqual(["�"]);
 			expect(store.getSnapshot().error).toBeNull();
 		});
 
 		it("copies binary chunks in binary mode", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe({ mode: "binary" });
+			store.startReading({ mode: "binary" });
 			const chunk = new Uint8Array([1, 2]);
 			port.emit(chunk);
 			await vi.waitFor(() => expect(receivedValues(store)).toEqual([[1, 2]]));
@@ -448,21 +533,46 @@ describe("SerialStore", () => {
 			expect(entry.value).not.toBe(chunk);
 		});
 
+		it("hands raw chunks to onChunk before decoding", async () => {
+			const { store, port } = await connected();
+			const chunks: Uint8Array[] = [];
+			store.startReading({ onChunk: (chunk) => chunks.push(chunk) });
+			port.emit("ab");
+			await vi.waitFor(() => expect(chunks).toHaveLength(1));
+			expect(decodeAll(chunks)).toEqual(["ab"]);
+		});
+
+		it("keeps reading when onChunk throws", async () => {
+			const { store, port } = await connected();
+			const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+			try {
+				store.startReading({
+					onChunk: () => {
+						throw new Error("parser bug");
+					},
+				});
+				port.emit("a");
+				port.emit("b");
+				await vi.waitFor(() =>
+					expect(receivedValues(store)).toEqual(["a", "b"]),
+				);
+				expect(store.getSnapshot()).toMatchObject({
+					isReading: true,
+					error: null,
+				});
+			} finally {
+				errorSpy.mockRestore();
+			}
+		});
+
 		it("publishes chunks that arrive within one interval as a single update", async () => {
-			const { serial } = createFakeSerial(() =>
-				Promise.resolve(new FakeSerialPort().asSerialPort()),
-			);
 			const port = new FakeSerialPort();
-			const { serial: serialWithPort } = createFakeSerial(() =>
+			const { serial } = createFakeSerial(() =>
 				Promise.resolve(port.asSerialPort()),
 			);
-			void serial;
-			const store = new SerialStore({
-				serial: serialWithPort,
-				flushIntervalMs: 20,
-			});
+			const store = new SerialStore({ serial, flushIntervalMs: 20 });
 			await store.connect({ options: { baudRate: 9600 } });
-			store.startSubscribe();
+			store.startReading();
 			const listener = vi.fn();
 			store.subscribe(listener);
 
@@ -480,7 +590,7 @@ describe("SerialStore", () => {
 
 		it("keeps only the last maxReceivedDataCount entries", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe({ maxReceivedDataCount: 2 });
+			store.startReading({ maxReceivedDataCount: 2 });
 			port.emit("a");
 			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["a"]));
 			port.emit("b");
@@ -488,95 +598,112 @@ describe("SerialStore", () => {
 			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["b", "c"]));
 		});
 
-		it("stopSubscribe releases the reader and keeps the connection", async () => {
+		it("stopReading releases the reader and keeps the connection", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
-			await store.stopSubscribe();
+			store.startReading();
+			await store.stopReading();
 			expect(store.getSnapshot()).toMatchObject({
-				isSubscribing: false,
-				isConnected: true,
+				status: "connected",
+				isReading: false,
 				error: null,
 			});
 			expect(port.readable?.locked).toBe(false);
 		});
 
-		it("stopSubscribe does nothing when not subscribing", async () => {
+		it("stopReading does nothing when not reading", async () => {
 			const { store } = await connected();
-			await expect(store.stopSubscribe()).resolves.toBeUndefined();
+			await expect(store.stopReading()).resolves.toBeUndefined();
 		});
 
-		it("can subscribe again after stopping", async () => {
+		it("can start reading again after stopping", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
-			await store.stopSubscribe();
-			store.startSubscribe();
+			store.startReading();
+			await store.stopReading();
+			expect(store.startReading()).toBe(true);
 			port.emit("again");
 			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["again"]));
 		});
 
-		it("records an error and stops subscribing when read fails", async () => {
+		it("records an error and stops reading when read fails", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			port.failReadable(new Error("read failed"));
-			await vi.waitFor(() =>
-				expect(store.getSnapshot().isSubscribing).toBe(false),
-			);
+			await vi.waitFor(() => expect(store.getSnapshot().isReading).toBe(false));
 			expect(store.getSnapshot().error?.message).toBe("read failed");
-			expect(store.getSnapshot().isConnected).toBe(true);
+			expect(store.getSnapshot().status).toBe("connected");
 		});
 
 		it("normalizes a non-Error read failure into a fallback Error", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			port.failReadable("boom");
-			await vi.waitFor(() =>
-				expect(store.getSnapshot().isSubscribing).toBe(false),
-			);
+			await vi.waitFor(() => expect(store.getSnapshot().isReading).toBe(false));
 			expect(store.getSnapshot().error?.message).toBe("Failed to read data");
 		});
 
-		it("records an error when not connected", () => {
+		it("returns false with not-connected when not connected", () => {
 			const { store } = setup();
-			store.startSubscribe();
-			expect(store.getSnapshot().error?.message).toBe(
-				"Port is not connected or not readable",
-			);
+			expect(store.startReading()).toBe(false);
+			expectSerialError(store.getSnapshot().error, "not-connected");
 		});
 
-		it("records the not-connected error while connecting (the port is still null)", () => {
-			const gate = deferred<SerialPort>();
-			const { serial } = createFakeSerial(() => gate.promise);
-			const store = new SerialStore({ serial });
-			void store.connect({ options: { baudRate: 9600 } });
-			store.startSubscribe();
-			expect(store.getSnapshot().error?.message).toBe(
-				"Port is not connected or not readable",
-			);
-			expect(store.getSnapshot().isConnecting).toBe(true);
-		});
-
-		it("records an error when already subscribing", async () => {
+		it("returns false with already-reading and keeps the running loop", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
-			store.startSubscribe();
-			expect(store.getSnapshot().error?.message).toBe("Already subscribing");
-			expect(store.getSnapshot().isSubscribing).toBe(true);
+			store.startReading();
+			expect(store.startReading()).toBe(false);
+			expectSerialError(store.getSnapshot().error, "already-reading");
+			expect(store.getSnapshot().isReading).toBe(true);
 			expect(port.readable?.locked).toBe(true);
 		});
 
-		it("records an error when getReader fails", async () => {
+		it("returns false and records the error when getReader fails", async () => {
 			const { store, port } = await connected();
 			port.readable?.getReader();
-			store.startSubscribe();
-			expect(store.getSnapshot().isSubscribing).toBe(false);
+			expect(store.startReading()).toBe(false);
+			expect(store.getSnapshot().isReading).toBe(false);
 			expect(store.getSnapshot().error).toBeInstanceOf(Error);
+		});
+	});
+
+	describe("getPorts", () => {
+		it("forwards to serial.getPorts()", async () => {
+			const port = new FakeSerialPort();
+			const { store, getPorts } = setup();
+			getPorts.mockResolvedValue([port.asSerialPort()]);
+			expect(await store.getPorts()).toEqual([port.asSerialPort()]);
+		});
+
+		it("resolves to an empty list without a Serial instance", async () => {
+			const store = new SerialStore({ serial: null });
+			expect(await store.getPorts()).toEqual([]);
+		});
+	});
+
+	describe("clearError", () => {
+		it("clears the error and notifies once", async () => {
+			const { store } = setup();
+			await store.write("x");
+			expect(store.getSnapshot().error).not.toBeNull();
+			const listener = vi.fn();
+			store.subscribe(listener);
+			store.clearError();
+			expect(store.getSnapshot().error).toBeNull();
+			expect(listener).toHaveBeenCalledTimes(1);
+		});
+
+		it("does not notify when there is no error", () => {
+			const { store } = setup();
+			const listener = vi.fn();
+			store.subscribe(listener);
+			store.clearError();
+			expect(listener).not.toHaveBeenCalled();
 		});
 	});
 
 	describe("clearReceivedData", () => {
 		it("clears published entries", async () => {
 			const { store, port } = await connected();
-			store.startSubscribe();
+			store.startReading();
 			port.emit("a");
 			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["a"]));
 			store.clearReceivedData();
@@ -590,7 +717,7 @@ describe("SerialStore", () => {
 			);
 			const store = new SerialStore({ serial, flushIntervalMs: 20 });
 			await store.connect({ options: { baudRate: 9600 } });
-			store.startSubscribe();
+			store.startReading();
 			port.emit("stale");
 			await flushMicrotasks();
 			store.clearReceivedData();
@@ -598,7 +725,7 @@ describe("SerialStore", () => {
 			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["fresh"]));
 		});
 
-		it("does not notify when there is nothing to clear", async () => {
+		it("does not notify when there is nothing to clear", () => {
 			const { store } = setup();
 			const listener = vi.fn();
 			store.subscribe(listener);
@@ -612,14 +739,13 @@ describe("SerialStore", () => {
 			const { store, port } = await connected();
 			await store.dispose();
 			expect(port.isOpen).toBe(false);
-			expect(store.getSnapshot().isConnected).toBe(false);
+			expect(store.getSnapshot().status).toBe("idle");
 		});
 
 		it("does nothing when idle and leaves the store usable", async () => {
 			const { store } = setup();
 			await store.dispose();
-			await store.connect({ options: { baudRate: 9600 } });
-			expect(store.getSnapshot().isConnected).toBe(true);
+			expect(await store.connect({ options: { baudRate: 9600 } })).toBe(true);
 		});
 	});
 });

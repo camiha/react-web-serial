@@ -2,17 +2,12 @@ import {
 	DEFAULT_MAX_RECEIVED_DATA_COUNT,
 	RECEIVE_DATA_FLUSH_INTERVAL_MS,
 } from "./constants";
-import { isUserCancelledError, toError } from "./errors";
-import {
-	initialState,
-	type SerialReducerAction,
-	serialReducer,
-} from "./reducer";
+import { isUserCancelledError, SerialError, toError } from "./errors";
 import type {
+	SerialConnectionStatus,
+	SerialConnectParams,
 	SerialReceivedDataEntry,
-	SerialReducerState,
-	StartSubscribeOptions,
-	UseSerialPortParams,
+	StartReadingOptions,
 } from "./types";
 
 export interface SerialStoreOptions {
@@ -22,11 +17,31 @@ export interface SerialStoreOptions {
 	flushIntervalMs?: number;
 }
 
+export interface SerialStoreState {
+	status: SerialConnectionStatus;
+	port: SerialPort | null;
+	isReading: boolean;
+	isUserCancelled: boolean;
+	receivedData: SerialReceivedDataEntry[];
+	error: Error | null;
+}
+
 interface ReadSession {
 	reader: ReadableStreamDefaultReader<Uint8Array>;
 	abort: AbortController;
 	done: Promise<void>;
 }
+
+const EMPTY_HISTORY: SerialReceivedDataEntry[] = [];
+
+export const initialStoreState: SerialStoreState = {
+	status: "idle",
+	port: null,
+	isReading: false,
+	isUserCancelled: false,
+	receivedData: EMPTY_HISTORY,
+	error: null,
+};
 
 const textEncoder = new TextEncoder();
 
@@ -35,23 +50,42 @@ const resolveSerial = (): Serial | null =>
 		? navigator.serial
 		: null;
 
+const appendTrimmed = (
+	history: SerialReceivedDataEntry[],
+	entries: SerialReceivedDataEntry[],
+	max: number,
+): SerialReceivedDataEntry[] => {
+	const merged = [...history, ...entries];
+	return merged.length > max ? merged.slice(merged.length - max) : merged;
+};
+
+// NOTE: an onChunk callback that throws must not take the read loop down with
+// it. Surface the error the way the platform does for event handlers.
+const reportCallbackError = (err: unknown): void => {
+	if (typeof reportError === "function") {
+		reportError(err);
+		return;
+	}
+	console.error(err);
+};
+
 // NOTE: this class owns everything with a lifecycle that must outlive a React
 // render: the port, the read loop and its reader lock, the write queue, the
 // flush timer and the "disconnect" listener. React observes `getSnapshot()`
 // through useSyncExternalStore and forwards commands; it holds no serial state.
-// State transitions stay in the pure `serialReducer`; the store only decides
-// when to dispatch. The constructor must stay free of side effects because
-// StrictMode runs the provider's useState initializer twice.
+// The constructor must stay free of side effects because StrictMode runs the
+// provider's useState initializer twice.
 export class SerialStore {
 	readonly isAvailable: boolean;
 
 	private readonly serial: Serial | null;
 	private readonly flushIntervalMs: number;
-	private state: SerialReducerState = initialState;
+	private state: SerialStoreState = initialStoreState;
 	private readonly listeners = new Set<() => void>();
 
 	private connectAbort: AbortController | null = null;
-	private disconnecting: Promise<void> | null = null;
+	private connecting: Promise<boolean> | null = null;
+	private disconnecting: Promise<boolean> | null = null;
 	private reading: ReadSession | null = null;
 	private writeQueue: Promise<unknown> = Promise.resolve();
 
@@ -70,7 +104,7 @@ export class SerialStore {
 
 	// NOTE: arrow properties so they can be handed to useSyncExternalStore and
 	// the context value as-is, without useCallback.
-	getSnapshot = (): SerialReducerState => this.state;
+	getSnapshot = (): SerialStoreState => this.state;
 
 	subscribe = (listener: () => void): (() => void) => {
 		this.listeners.add(listener);
@@ -79,120 +113,158 @@ export class SerialStore {
 		};
 	};
 
-	connect = async (params?: UseSerialPortParams): Promise<void> => {
-		// NOTE: same as before the store existed: a connect while connecting or
-		// connected is silently ignored.
-		if (this.connectAbort || this.state.port) return;
+	// NOTE: ports the user has already granted access to, for reconnecting
+	// without the chooser via connect({ port, options }).
+	getPorts = (): Promise<SerialPort[]> =>
+		this.serial ? this.serial.getPorts() : Promise.resolve([]);
 
-		if (!this.serial) {
-			this.dispatch({
-				type: "CONNECT_ERROR",
-				error: new Error("Web Serial API is not available in this browser"),
-			});
-			return;
+	connect = (params?: SerialConnectParams): Promise<boolean> => {
+		// NOTE: a connect() issued while one is in flight joins it instead of
+		// failing, mirroring disconnect(). This absorbs a double click and
+		// StrictMode's double-run of an effect that reconnects to a permitted port.
+		if (this.connecting) return this.connecting;
+		if (this.state.status !== "idle") {
+			return this.fail(
+				new SerialError(
+					"invalid-state",
+					`Cannot connect while ${this.state.status}`,
+				),
+			);
 		}
-		if (!params?.options) {
-			this.dispatch({
-				type: "CONNECT_ERROR",
-				error: new Error("SerialOptions are required: pass to connect()"),
-			});
-			return;
+		if (!params?.port && !this.serial) {
+			return this.fail(
+				new SerialError(
+					"not-available",
+					"Web Serial API is not available in this browser",
+				),
+			);
+		}
+		const options = params?.options;
+		if (!options) {
+			return this.fail(
+				new SerialError(
+					"options-required",
+					"SerialOptions are required: pass them to useSerialPort() or connect()",
+				),
+			);
 		}
 
+		this.connecting = this.openPort(options, params).finally(() => {
+			this.connecting = null;
+		});
+		return this.connecting;
+	};
+
+	private async openPort(
+		options: SerialOptions,
+		{ port: givenPort, requestOptions }: SerialConnectParams,
+	): Promise<boolean> {
 		const abort = new AbortController();
 		this.connectAbort = abort;
-		this.dispatch({ type: "CONNECT_START" });
+		this.setState({
+			status: "connecting",
+			isUserCancelled: false,
+			error: null,
+		});
 
 		try {
-			const port = await this.serial.requestPort(params.requestOptions);
-			await port.open(params.options);
+			const port =
+				givenPort ??
+				(await (this.serial as Serial).requestPort(requestOptions));
+			await port.open(options);
 
 			if (abort.signal.aborted) {
 				// NOTE: disconnect() was called while the chooser was open; the state
-				// is already reset, so just give the port back.
+				// is already idle, so just give the port back.
 				await port.close().catch(() => {});
-				return;
+				return false;
 			}
 
 			port.addEventListener("disconnect", this.handleDeviceDisconnect);
-			this.dispatch({ type: "CONNECT_SUCCESS", port });
+			// NOTE: errors recorded while connecting (a mistimed write or
+			// startReading) are about timing only, so a successful connect clears them.
+			this.setState({ status: "connected", port, error: null });
+			return true;
 		} catch (err) {
-			if (abort.signal.aborted) return;
+			if (abort.signal.aborted) return false;
 			if (isUserCancelledError(err)) {
-				this.dispatch({ type: "CONNECT_CANCEL" });
-				return;
+				this.setState({ status: "idle", isUserCancelled: true });
+				return false;
 			}
-			this.dispatch({
-				type: "CONNECT_ERROR",
+			this.setState({
+				status: "idle",
 				error: toError(err, "Failed to connect"),
 			});
+			return false;
 		} finally {
 			if (this.connectAbort === abort) this.connectAbort = null;
 		}
-	};
+	}
 
-	disconnect = (): Promise<void> => {
-		if (this.connectAbort) {
-			this.connectAbort.abort();
+	// NOTE: resolves true once the port is closed (or there was nothing to
+	// close) and false when close() failed and the port is still open.
+	disconnect = (): Promise<boolean> => {
+		if (this.state.status === "connecting") {
+			this.connectAbort?.abort();
 			this.connectAbort = null;
-			this.dispatch({ type: "CONNECT_ABORT" });
-			return Promise.resolve();
+			this.setState({ status: "idle", isUserCancelled: false, error: null });
+			return Promise.resolve(true);
 		}
 		// NOTE: a disconnect issued while one is in flight joins it, so a double
 		// click cannot call close() twice.
 		if (this.disconnecting) return this.disconnecting;
 
 		const port = this.state.port;
-		if (!port) return Promise.resolve();
+		if (this.state.status !== "connected" || !port) {
+			return Promise.resolve(true);
+		}
 
+		this.setState({ status: "disconnecting" });
 		this.disconnecting = this.closePort(port).finally(() => {
 			this.disconnecting = null;
 		});
 		return this.disconnecting;
 	};
 
-	private async closePort(port: SerialPort): Promise<void> {
+	private async closePort(port: SerialPort): Promise<boolean> {
 		// NOTE: close() rejects with InvalidStateError while readable or writable
 		// is locked, so release the reader and drain queued writes first.
-		await this.stopSubscribe();
+		await this.stopReading();
 		await this.writeQueue;
 		try {
 			await port.close();
 		} catch (err) {
 			// NOTE: the device may have been removed meanwhile; the "disconnect"
 			// handler has already reset the state and there is nothing to report.
-			if (this.state.port !== port) return;
-			this.dispatch({
-				type: "DISCONNECT_ERROR",
+			if (this.state.port !== port) return true;
+			// NOTE: close() failed, so the port is most likely still open. Keep it
+			// (and stay connected) so that disconnect() can be retried.
+			this.setState({
+				status: "connected",
 				error: toError(err, "Failed to disconnect"),
 			});
-			return;
+			return false;
 		}
-		if (this.state.port !== port) return;
+		if (this.state.port !== port) return true;
 		port.removeEventListener("disconnect", this.handleDeviceDisconnect);
 		this.writeQueue = Promise.resolve();
-		this.dispatch({ type: "DISCONNECT_SUCCESS" });
+		this.setState({ status: "idle", port: null, error: null });
+		return true;
 	}
 
 	write = (data: string | Uint8Array): Promise<boolean> => {
-		const port = this.state.port;
+		const port = this.state.status === "connected" ? this.state.port : null;
 		if (!port?.writable) {
-			this.dispatch({
-				type: "WRITE_ERROR",
-				error: new Error("Port is not writable"),
-			});
-			return Promise.resolve(false);
+			return this.fail(new SerialError("not-writable", "Port is not writable"));
 		}
 		const bytes = typeof data === "string" ? textEncoder.encode(data) : data;
 
 		const result = this.writeQueue.then(async () => {
 			// NOTE: re-check at run time; the port may have gone while queued.
 			if (this.state.port !== port || !port.writable) {
-				this.dispatch({
-					type: "WRITE_ERROR",
-					error: new Error("Port is not writable"),
-				});
-				return false;
+				return this.fail(
+					new SerialError("not-writable", "Port is not writable"),
+				);
 			}
 			// NOTE: acquire the writer per write and release it right after, so the
 			// writable stream is never left locked between writes.
@@ -201,18 +273,14 @@ export class SerialStore {
 				await writer.write(bytes);
 				return true;
 			} catch (err) {
-				this.dispatch({
-					type: "WRITE_ERROR",
-					error: toError(err, "Failed to write data"),
-				});
-				return false;
+				return this.fail(toError(err, "Failed to write data"));
 			} finally {
 				writer.releaseLock();
 			}
 		});
 
 		// NOTE: the queue must keep moving after a failed write; the error has
-		// already been dispatched above.
+		// already been recorded above.
 		this.writeQueue = result.then(
 			() => undefined,
 			() => undefined,
@@ -220,38 +288,32 @@ export class SerialStore {
 		return result;
 	};
 
-	startSubscribe = (options?: StartSubscribeOptions): void => {
+	startReading = (options: StartReadingOptions = {}): boolean => {
 		const maxCount =
-			options?.maxReceivedDataCount ?? DEFAULT_MAX_RECEIVED_DATA_COUNT;
-		const mode = options?.mode ?? "text";
-		const port = this.state.port;
+			options.maxReceivedDataCount ?? DEFAULT_MAX_RECEIVED_DATA_COUNT;
+		const mode = options.mode ?? "text";
+		const port = this.state.status === "connected" ? this.state.port : null;
 
-		// NOTE: while connecting the port is still null, so this guard covers
-		// that case as well.
 		if (!port?.readable) {
-			this.dispatch({
-				type: "SUBSCRIBE_REJECTED",
-				error: new Error("Port is not connected or not readable"),
-			});
-			return;
+			this.record(
+				new SerialError(
+					"not-connected",
+					"Port is not connected or not readable",
+				),
+			);
+			return false;
 		}
 		if (this.reading) {
-			this.dispatch({
-				type: "SUBSCRIBE_REJECTED",
-				error: new Error("Already subscribing"),
-			});
-			return;
+			this.record(new SerialError("already-reading", "Already reading"));
+			return false;
 		}
 
 		let reader: ReadableStreamDefaultReader<Uint8Array>;
 		try {
 			reader = port.readable.getReader();
 		} catch (err) {
-			this.dispatch({
-				type: "SUBSCRIBE_REJECTED",
-				error: toError(err, "Failed to start subscribe"),
-			});
-			return;
+			this.record(toError(err, "Failed to start reading"));
+			return false;
 		}
 
 		const session: ReadSession = {
@@ -261,11 +323,12 @@ export class SerialStore {
 		};
 		this.reading = session;
 		this.pendingMaxCount = maxCount;
-		this.dispatch({ type: "SUBSCRIBE_START" });
-		session.done = this.readLoop(session, mode);
+		this.setState({ isReading: true, error: null });
+		session.done = this.readLoop(session, mode, options.onChunk);
+		return true;
 	};
 
-	stopSubscribe = async (): Promise<void> => {
+	stopReading = async (): Promise<void> => {
 		const session = this.reading;
 		if (!session) return;
 		session.abort.abort();
@@ -273,19 +336,24 @@ export class SerialStore {
 		await session.done;
 	};
 
+	clearError = (): void => {
+		this.setState({ error: null });
+	};
+
 	clearReceivedData = (): void => {
 		// NOTE: drop chunks waiting for the next flush too, so nothing received
 		// before the clear shows up after it.
 		this.discardPending();
-		this.dispatch({ type: "CLEAR_RECEIVED_DATA" });
+		this.setState({ receivedData: EMPTY_HISTORY });
 	};
 
 	// NOTE: for the owner of the store (the provider on unmount).
-	dispose = (): Promise<void> => this.disconnect();
+	dispose = (): Promise<boolean> => this.disconnect();
 
 	private async readLoop(
 		session: ReadSession,
-		mode: StartSubscribeOptions["mode"],
+		mode: "text" | "binary",
+		onChunk: StartReadingOptions["onChunk"],
 	): Promise<void> {
 		const { reader, abort } = session;
 		const decoder = mode === "text" ? new TextDecoder() : null;
@@ -295,12 +363,21 @@ export class SerialStore {
 				if (done) break;
 				if (value === undefined) continue;
 
+				if (onChunk) {
+					try {
+						onChunk(value);
+					} catch (err) {
+						reportCallbackError(err);
+					}
+				}
+
 				if (decoder) {
 					const text = decoder.decode(value, { stream: true });
 					// NOTE: an incomplete multi-byte sequence yields "" until the rest
 					// arrives; skip it rather than publishing an empty entry.
-					if (text)
+					if (text) {
 						this.enqueue({ mode: "text", timestamp: new Date(), value: text });
+					}
 				} else {
 					this.enqueue({
 						mode: "binary",
@@ -312,10 +389,7 @@ export class SerialStore {
 			}
 		} catch (err) {
 			if (!abort.signal.aborted) {
-				this.dispatch({
-					type: "SUBSCRIBE_ERROR",
-					error: toError(err, "Failed to read data"),
-				});
+				this.record(toError(err, "Failed to read data"));
 			}
 		} finally {
 			if (decoder) {
@@ -331,14 +405,14 @@ export class SerialStore {
 			this.flush();
 			reader.releaseLock();
 			if (this.reading === session) this.reading = null;
-			this.dispatch({ type: "SUBSCRIBE_FINISH" });
+			this.setState({ isReading: false });
 		}
 	}
 
 	private enqueue(entry: SerialReceivedDataEntry): void {
 		this.pending.push(entry);
 		// NOTE: keep the pending batch within the limit too, so a throttled timer
-		// (hidden tab) cannot grow it past what the reducer would keep anyway.
+		// (hidden tab) cannot grow it past what flush() would keep anyway.
 		if (this.pending.length > this.pendingMaxCount) {
 			this.pending.splice(0, this.pending.length - this.pendingMaxCount);
 		}
@@ -352,10 +426,12 @@ export class SerialStore {
 		if (this.pending.length === 0) return;
 		const entries = this.pending;
 		this.pending = [];
-		this.dispatch({
-			type: "RECEIVE_DATA",
-			entries,
-			maxReceivedDataCount: this.pendingMaxCount,
+		this.setState({
+			receivedData: appendTrimmed(
+				this.state.receivedData,
+				entries,
+				this.pendingMaxCount,
+			),
 		});
 	};
 
@@ -373,6 +449,8 @@ export class SerialStore {
 
 	// NOTE: fired by the browser when the device is removed. The port is already
 	// closed at this point, so there is nothing to close, only state to reset.
+	// `error` is kept on purpose: a read failure that preceded the event is the
+	// most useful thing to show the user.
 	private readonly handleDeviceDisconnect = (event: Event): void => {
 		const port = this.state.port;
 		if (!port || event.currentTarget !== port) return;
@@ -384,13 +462,31 @@ export class SerialStore {
 			session.reader.cancel().catch(() => {});
 		}
 		this.writeQueue = Promise.resolve();
-		this.dispatch({ type: "PORT_DISCONNECTED" });
+		this.setState({
+			status: "idle",
+			port: null,
+			isReading: false,
+			isUserCancelled: false,
+		});
 	};
 
-	private dispatch(action: SerialReducerAction): void {
-		const next = serialReducer(this.state, action);
-		if (next === this.state) return;
-		this.state = next;
+	private record(error: Error): void {
+		this.setState({ error });
+	}
+
+	private fail(error: Error): Promise<false> {
+		this.record(error);
+		return Promise.resolve(false);
+	}
+
+	// NOTE: skips the notification when nothing changed, so that a no-op such as
+	// clearing an already empty history does not re-render subscribers.
+	private setState(patch: Partial<SerialStoreState>): void {
+		const changed = (Object.keys(patch) as (keyof SerialStoreState)[]).some(
+			(key) => !Object.is(patch[key], this.state[key]),
+		);
+		if (!changed) return;
+		this.state = { ...this.state, ...patch };
 		for (const listener of this.listeners) listener();
 	}
 }

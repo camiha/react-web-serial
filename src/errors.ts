@@ -1,3 +1,24 @@
+export type SerialErrorCode =
+	| "not-available"
+	| "options-required"
+	| "invalid-state"
+	| "not-connected"
+	| "not-writable"
+	| "already-reading";
+
+// NOTE: errors raised by this library itself carry a code so that callers can
+// branch without matching message text. Errors coming from the browser
+// (DOMException) are passed through with their own `name`.
+export class SerialError extends Error {
+	readonly code: SerialErrorCode;
+
+	constructor(code: SerialErrorCode, message: string) {
+		super(message);
+		this.name = "SerialError";
+		this.code = code;
+	}
+}
+
 // NOTE: a DOMException created in another realm (an iframe, or jsdom in tests)
 // does not satisfy `instanceof Error`, so fall back to duck typing on
 // `message`/`name` before giving up and using the fallback message.
