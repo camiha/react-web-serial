@@ -1,6 +1,6 @@
 {
 	"name": "react-web-serial",
-	"version": "1.0.0",
+	"version": "2.0.0",
 	"description": "React hooks and context provider for the Web Serial API",
 	"type": "module",
 	"main": "./dist/index.js",

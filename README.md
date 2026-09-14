@@ -22,15 +22,17 @@ import { SerialProvider, useSerialPort } from "react-web-serial";
 const SerialMonitor = () => {
   const {
     isAvailableSerialApi,
+    status,
     isConnected,
-    isSubscribing,
+    isReading,
     receivedData,
     error,
     connect,
     disconnect,
     write,
-    startSubscribe,
-    stopSubscribe,
+    startReading,
+    stopReading,
+    clearError,
     clearReceivedData,
   } = useSerialPort({
     options: { baudRate: 9600 },
@@ -40,26 +42,35 @@ const SerialMonitor = () => {
     return <p>Web Serial API is not supported in this browser.</p>;
   }
 
+  const connectAndRead = async () => {
+    if (await connect()) startReading();
+  };
+
   return (
     <div>
-      <button onClick={connect} disabled={isConnected}>
+      <p>status: {status}</p>
+      <button onClick={connectAndRead} disabled={status !== "idle"}>
         Connect
       </button>
       <button onClick={disconnect} disabled={!isConnected}>
         Disconnect
       </button>
-      <button onClick={startSubscribe} disabled={!isConnected || isSubscribing}>
-        Start Subscribe
+      <button onClick={() => startReading()} disabled={!isConnected || isReading}>
+        Start Reading
       </button>
-      <button onClick={stopSubscribe} disabled={!isSubscribing}>
-        Stop Subscribe
+      <button onClick={stopReading} disabled={!isReading}>
+        Stop Reading
       </button>
       <button onClick={() => write("hello")} disabled={!isConnected}>
         Send "hello"
       </button>
       <button onClick={clearReceivedData}>Clear</button>
 
-      {error && <p>Error: {error.message}</p>}
+      {error && (
+        <p>
+          Error: {error.message} <button onClick={clearError}>Dismiss</button>
+        </p>
+      )}
 
       <ul>
         {receivedData.map((entry, i) => (
@@ -79,44 +90,70 @@ const App = () => (
 );
 ```
 
+### Reconnecting without the chooser
+
+`navigator.serial.requestPort()` must be called from a user gesture. To reconnect to a device the user has already granted access to (for example on page load), pass a port from `getPorts()`:
+
+```tsx
+const { connect, getPorts } = useSerialPort({ options: { baudRate: 9600 } });
+
+useEffect(() => {
+  getPorts().then(([port]) => {
+    if (port) connect({ port });
+  });
+}, [connect, getPorts]);
+```
+
 ## API
 
 ### `<SerialProvider>`
 
-Context provider. Wrap your app or component tree with this.
+Context provider. Wrap your app or component tree with this. The serial state lives in a store outside React that the provider observes with `useSyncExternalStore`.
 
 ```tsx
 <SerialProvider>{children}</SerialProvider>
 ```
 
-### `useSerialPort(params)`
+### `useSerialPort(params?)`
 
 #### Parameters
 
-| Name | Type | Required | Description |
-|------|------|----------|-------------|
-| `options` | `SerialOptions` | Yes | Options passed to `port.open()` (e.g. `{ baudRate: 9600 }`) |
-| `requestOptions` | `SerialPortRequestOptions` | No | Filters for `navigator.serial.requestPort()` |
-| `maxReceivedDataCount` | `number` | No | Max entries in `receivedData` buffer. Default: `1000` |
-| `mode` | `"text" \| "binary"` | No | Data mode for `startSubscribe`. Default: `"text"` |
+All parameters are optional defaults. An argument passed to `connect()` or `startReading()` overrides them field by field.
 
-#### Return value
+| Name | Type | Description |
+|------|------|-------------|
+| `options` | `SerialOptions` | Options passed to `port.open()` (e.g. `{ baudRate: 9600 }`). Required by `connect()`, here or as its argument |
+| `requestOptions` | `SerialPortRequestOptions` | Filters for `navigator.serial.requestPort()` |
+| `maxReceivedDataCount` | `number` | Max entries in `receivedData` buffer. Default: `1000` |
+| `mode` | `"text" \| "binary"` | Data mode for `startReading`. Default: `"text"` |
+
+#### State
 
 | Name | Type | Description |
 |------|------|-------------|
 | `isAvailableSerialApi` | `boolean` | Whether the browser supports Web Serial API |
+| `status` | `"idle" \| "connecting" \| "connected" \| "disconnecting"` | Connection status |
+| `isConnecting` | `boolean` | `status === "connecting"` |
+| `isConnected` | `boolean` | `status === "connected"` |
 | `port` | `SerialPortInfo \| null` | Connected port (exposes `getInfo` and `forget`) |
-| `isConnecting` | `boolean` | Connection in progress |
-| `isConnected` | `boolean` | Port is connected |
-| `isUserCancelled` | `boolean` | User dismissed the port selection dialog |
-| `isSubscribing` | `boolean` | Actively reading data from the port |
+| `isUserCancelled` | `boolean` | User dismissed the port selection dialog on the last `connect()` |
+| `isReading` | `boolean` | A read loop is running |
 | `receivedData` | `SerialReceivedDataEntry[]` | Received data buffer |
-| `error` | `Error \| null` | Last error |
-| `connect` | `() => Promise<void>` | Open port selection dialog and connect |
-| `disconnect` | `() => Promise<void>` | Close the port |
-| `write` | `(data: string \| Uint8Array) => Promise<boolean>` | Write data to the port |
-| `startSubscribe` | `() => void` | Start reading data from the port |
-| `stopSubscribe` | `() => Promise<void>` | Stop reading data |
+| `error` | `Error \| null` | Last error, kept for display until cleared or the next successful action |
+
+#### Actions
+
+Every action reports its outcome through its return value; `error` additionally keeps the last failure for display.
+
+| Name | Type | Description |
+|------|------|-------------|
+| `connect` | `(params?: SerialConnectParams) => Promise<boolean>` | Open the chooser (or use `params.port`) and open the port. Resolves `true` when connected |
+| `disconnect` | `() => Promise<boolean>` | Close the port. Resolves `false` only when `close()` failed; the port is kept so the call can be retried |
+| `write` | `(data: string \| Uint8Array) => Promise<boolean>` | Write data to the port. Writes are serialized |
+| `startReading` | `(options?: StartReadingOptions) => boolean` | Start a read loop. Returns `false` if it could not start |
+| `stopReading` | `() => Promise<void>` | Stop the read loop and release the reader |
+| `getPorts` | `() => Promise<SerialPort[]>` | Ports the user has already granted access to |
+| `clearError` | `() => void` | Clear `error` |
 | `clearReceivedData` | `() => void` | Clear the received data buffer |
 
 ### Types
@@ -127,15 +164,38 @@ type SerialDataMode = "text" | "binary";
 type SerialReceivedDataEntry =
   | { mode: "text"; timestamp: Date; value: string }
   | { mode: "binary"; timestamp: Date; value: Uint8Array };
+
+interface SerialConnectParams {
+  options?: SerialOptions;
+  requestOptions?: SerialPortRequestOptions;
+  port?: SerialPort; // from getPorts(); skips the chooser
+}
+
+interface StartReadingOptions {
+  maxReceivedDataCount?: number;
+  mode?: SerialDataMode;
+  onChunk?: (chunk: Uint8Array) => void; // raw chunks, before decoding and buffering
+}
+
+// Errors raised by the library itself; browser errors (DOMException) pass through.
+class SerialError extends Error {
+  code:
+    | "not-available"
+    | "options-required"
+    | "invalid-state"
+    | "not-connected"
+    | "not-writable"
+    | "already-reading";
+}
 ```
 
 ## Behavior notes
 
 - Serial state lives outside React in a store that the provider observes with `useSyncExternalStore`. Re-renders and StrictMode's double effects never open, close or re-lock the port.
-- Received chunks are published to `receivedData` at most once per ~16 ms (roughly one frame), so a chatty device does not cause a render per chunk.
-- When the device is removed (the port fires `disconnect`), `isConnected`, `isSubscribing` and `port` are reset. A read error that preceded the removal is kept in `error`.
-- If `port.close()` fails, `port` and `isConnected` are kept so that `disconnect()` can be retried; `error` holds the failure.
-- `disconnect()` releases the reader and waits for queued writes before calling `port.close()`, which rejects while a stream is locked.
+- Received chunks are published to `receivedData` at most once per ~16 ms (roughly one frame), so a chatty device does not cause a render per chunk. `receivedData` entries are chunks as delivered by the port, not lines; use `onChunk` for your own framing.
+- `connect()` while already connecting joins the in-flight attempt; while connected or disconnecting it records an `invalid-state` error.
+- When the device is removed (the port fires `disconnect`), `status` returns to `"idle"` and `port` is reset. A read error that preceded the removal is kept in `error`.
+- `disconnect()` releases the reader and waits for queued writes before calling `port.close()`, which rejects while a stream is locked. If `close()` fails, the port stays connected so `disconnect()` can be retried.
 
 ## Browser support
 
