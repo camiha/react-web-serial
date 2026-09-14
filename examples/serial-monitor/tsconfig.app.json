@@ -6,6 +6,9 @@
 		"lib": ["ES2022", "DOM", "DOM.Iterable"],
 		"module": "ESNext",
 		"types": ["vite/client"],
+		"paths": {
+			"react-web-serial": ["../../src/index.ts"]
+		},
 		"skipLibCheck": true,
 
 		/* Bundler mode */
