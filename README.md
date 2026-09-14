@@ -49,26 +49,26 @@ const SerialMonitor = () => {
   return (
     <div>
       <p>status: {status}</p>
-      <button onClick={connectAndRead} disabled={status !== "idle"}>
+      <button type="button" onClick={connectAndRead} disabled={status !== "idle"}>
         Connect
       </button>
-      <button onClick={disconnect} disabled={!isConnected}>
+      <button type="button" onClick={disconnect} disabled={!isConnected}>
         Disconnect
       </button>
-      <button onClick={() => startReading()} disabled={!isConnected || isReading}>
+      <button type="button" onClick={() => startReading()} disabled={!isConnected || isReading}>
         Start Reading
       </button>
-      <button onClick={stopReading} disabled={!isReading}>
+      <button type="button" onClick={stopReading} disabled={!isReading}>
         Stop Reading
       </button>
-      <button onClick={() => write("hello")} disabled={!isConnected}>
+      <button type="button" onClick={() => write("hello")} disabled={!isConnected}>
         Send "hello"
       </button>
-      <button onClick={clearReceivedData}>Clear</button>
+      <button type="button" onClick={clearReceivedData}>Clear</button>
 
       {error && (
         <p>
-          Error: {error.message} <button onClick={clearError}>Dismiss</button>
+          Error: {error.message} <button type="button" onClick={clearError}>Dismiss</button>
         </p>
       )}
 
