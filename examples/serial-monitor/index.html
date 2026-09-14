@@ -3,10 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>serial-monitor</title>
+    <title>React Web Serial Monitor</title>
+    <meta
+      name="description"
+      content="A serial monitor that runs in the browser, built with React and the Web Serial API using react-web-serial. Connect an Arduino or any USB serial device, send data and watch the replies."
+    />
   </head>
   <body>
-    <div id="root"></div>
+    <header>
+      <h1>React Web Serial Monitor</h1>
+      <p>
+        A serial monitor for the browser, built with
+        <a href="https://github.com/camiha/react-web-serial">react-web-serial</a>
+        (<a href="https://www.npmjs.com/package/react-web-serial">npm</a>),
+        React hooks for the Web Serial API. Plug in an Arduino or another USB
+        serial device, pick a baud rate and press Connect. Works in
+        Chromium-based browsers such as Chrome and Edge.
+      </p>
+    </header>
+    <main id="root"></main>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

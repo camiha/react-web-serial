@@ -17,8 +17,13 @@ const https =
 		? { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) }
 		: undefined;
 
+// NOTE: GitHub Pages serves this app under /react-web-serial/, so the deploy
+// workflow sets BASE_PATH. Local dev and preview keep the default "/".
+const base = process.env.BASE_PATH ?? "/";
+
 // https://vite.dev/config/
 export default defineConfig({
+	base,
 	plugins: [react()],
 	resolve: {
 		// NOTE: point the library at the working tree so the example always runs

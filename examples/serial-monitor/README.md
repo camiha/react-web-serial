@@ -4,6 +4,8 @@ A minimal example app demonstrating [react-web-serial](../../README.md) usage wi
 
 The example imports `react-web-serial` like any consumer would, but Vite and TypeScript are configured to resolve it to this repository's `src/` so it always runs the current working tree without a build or publish step.
 
+A build of this example is served at <https://camiha.github.io/react-web-serial/>.
+
 ## Prerequisites
 
 - A Chromium-based browser (Chrome, Edge, Opera)
@@ -27,6 +29,10 @@ pnpm dev
 ## Arduino sketch
 
 Upload [`echo.ino`](./echo.ino) to your Arduino board. This sketch echoes back any data received over serial.
+
+## Deployment
+
+The `Pages` workflow (`.github/workflows/pages.yml`) builds this example on every push to `main` that touches `src/` or `examples/serial-monitor/` and deploys it to GitHub Pages. The site lives under `/react-web-serial/`, so the workflow builds with `BASE_PATH=/react-web-serial/`; local `pnpm dev` and `pnpm build` keep the default base of `/`.
 
 ## What this example does
 
