@@ -1,6 +1,6 @@
 {
 	"name": "react-web-serial",
-	"version": "1.0.0",
+	"version": "2.0.0",
 	"description": "React hooks and context provider for the Web Serial API",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -17,7 +17,7 @@
 		"dist"
 	],
 	"scripts": {
-		"build": "tsc -p tsconfig.app.json",
+		"build": "rm -rf dist && tsc -p tsconfig.app.json",
 		"lint": "biome check .",
 		"lint:fix": "biome check . --write",
 		"prepublishOnly": "pnpm build",
@@ -46,7 +46,6 @@
 		"@types/node": "^25.0.10",
 		"@types/react": "^19.2.10",
 		"@types/react-dom": "^19.2.3",
-		"@types/w3c-web-serial": "^1.0.8",
 		"@vitest/coverage-v8": "^4.0.18",
 		"jsdom": "^27.4.0",
 		"react": "^19.2.4",
@@ -54,6 +53,9 @@
 		"tsx": "^4.21.0",
 		"typescript": "^5.9.3",
 		"vitest": "^4.0.18"
+	},
+	"dependencies": {
+		"@types/w3c-web-serial": "^1.0.8"
 	},
 	"peerDependencies": {
 		"react": "^18.0.0 || ^19.0.0",
