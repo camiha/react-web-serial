@@ -2,6 +2,8 @@
 
 React hooks and context provider for the [Web Serial API](https://wicg.github.io/serial/).
 
+**Live demo:** [React Web Serial Monitor](https://camiha.github.io/react-web-serial/) (Chromium-based browsers, a USB serial device such as an Arduino required)
+
 ## Install
 
 ```bash
