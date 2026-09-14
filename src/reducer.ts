@@ -1,20 +1,22 @@
 import type { SerialReceivedDataEntry, SerialReducerState } from "./types";
 
-type SerialReducerAction =
+export type SerialReducerAction =
 	| { type: "CONNECT_START" }
 	| { type: "CONNECT_SUCCESS"; port: SerialPort }
 	| { type: "CONNECT_CANCEL" }
 	| { type: "CONNECT_ABORT" }
 	| { type: "CONNECT_ERROR"; error: Error }
+	| { type: "PORT_DISCONNECTED" }
 	| { type: "DISCONNECT_SUCCESS" }
 	| { type: "DISCONNECT_ERROR"; error: Error }
 	| { type: "WRITE_ERROR"; error: Error }
+	| { type: "SUBSCRIBE_REJECTED"; error: Error }
 	| { type: "SUBSCRIBE_START" }
 	| { type: "SUBSCRIBE_FINISH" }
 	| { type: "SUBSCRIBE_ERROR"; error: Error }
 	| {
 			type: "RECEIVE_DATA";
-			entry: SerialReceivedDataEntry;
+			entries: SerialReceivedDataEntry[];
 			maxReceivedDataCount: number;
 	  }
 	| { type: "CLEAR_RECEIVED_DATA" };
@@ -69,6 +71,17 @@ export const serialReducer = (
 				isSubscribing: false,
 				error: null,
 			};
+		case "PORT_DISCONNECTED":
+			// NOTE: fired by the SerialPort "disconnect" event (e.g. USB unplugged).
+			// Keep `error` so a read error that preceded the event stays visible.
+			return {
+				...state,
+				port: null,
+				isConnecting: false,
+				isConnected: false,
+				isUserCancelled: false,
+				isSubscribing: false,
+			};
 		case "DISCONNECT_SUCCESS":
 			return {
 				...state,
@@ -78,14 +91,19 @@ export const serialReducer = (
 				error: null,
 			};
 		case "DISCONNECT_ERROR":
+			// NOTE: close() failed, so the real port is most likely still open.
+			// Keep the reference (and isConnected) so that disconnect() can be
+			// retried; dropping it would leave nobody able to close the port.
 			return {
 				...state,
-				port: null,
-				isConnected: false,
 				isSubscribing: false,
 				error: action.error,
 			};
 		case "WRITE_ERROR":
+			return { ...state, error: action.error };
+		case "SUBSCRIBE_REJECTED":
+			// NOTE: startSubscribe() refused before a read loop began, so the
+			// current isSubscribing (possibly true) is still accurate.
 			return { ...state, error: action.error };
 		case "SUBSCRIBE_START":
 			return { ...state, isSubscribing: true, error: null };
@@ -94,16 +112,17 @@ export const serialReducer = (
 		case "SUBSCRIBE_ERROR":
 			return { ...state, isSubscribing: false, error: action.error };
 		case "RECEIVE_DATA": {
-			const { receivedData } = state;
-			const max = action.maxReceivedDataCount;
-			const start =
-				receivedData.length + 1 > max ? receivedData.length + 1 - max : 0;
+			const { entries, maxReceivedDataCount: max } = action;
+			if (entries.length === 0) return state;
+			const merged = [...state.receivedData, ...entries];
 			return {
 				...state,
-				receivedData: [...receivedData.slice(start), action.entry],
+				receivedData:
+					merged.length > max ? merged.slice(merged.length - max) : merged,
 			};
 		}
 		case "CLEAR_RECEIVED_DATA":
+			if (state.receivedData.length === 0) return state;
 			return { ...state, receivedData: [] };
 		default: {
 			const _exhaustive: never = action;

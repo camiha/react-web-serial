@@ -98,17 +98,38 @@ describe("serialReducer", () => {
 		expect(next.error).toBeNull();
 	});
 
-	it("DISCONNECT_ERROR: clears port and connection state, sets error", () => {
+	it("DISCONNECT_ERROR: keeps port and isConnected so that disconnect can be retried, sets error", () => {
+		const port = {} as SerialPort;
 		const prev: SerialReducerState = {
 			...initialState,
-			port: {} as SerialPort,
+			port,
 			isConnected: true,
 			isSubscribing: true,
 		};
 		const error = new Error("close failed");
 		const next = serialReducer(prev, { type: "DISCONNECT_ERROR", error });
+		expect(next.port).toBe(port);
+		expect(next.isConnected).toBe(true);
+		expect(next.isSubscribing).toBe(false);
+		expect(next.error).toBe(error);
+	});
+
+	it("PORT_DISCONNECTED: resets port and connection state but keeps error", () => {
+		const error = new Error("read failed before the device was removed");
+		const prev: SerialReducerState = {
+			...initialState,
+			port: {} as SerialPort,
+			isConnecting: true,
+			isConnected: true,
+			isUserCancelled: true,
+			isSubscribing: true,
+			error,
+		};
+		const next = serialReducer(prev, { type: "PORT_DISCONNECTED" });
 		expect(next.port).toBeNull();
+		expect(next.isConnecting).toBe(false);
 		expect(next.isConnected).toBe(false);
+		expect(next.isUserCancelled).toBe(false);
 		expect(next.isSubscribing).toBe(false);
 		expect(next.error).toBe(error);
 	});
@@ -124,6 +145,17 @@ describe("serialReducer", () => {
 		expect(next.error).toBe(error);
 		expect(next.isConnected).toBe(true);
 		expect(next.port).toBe(prev.port);
+	});
+
+	it("SUBSCRIBE_REJECTED: sets error and leaves isSubscribing untouched", () => {
+		const prev: SerialReducerState = {
+			...initialState,
+			isSubscribing: true,
+		};
+		const error = new Error("Already subscribing");
+		const next = serialReducer(prev, { type: "SUBSCRIBE_REJECTED", error });
+		expect(next.isSubscribing).toBe(true);
+		expect(next.error).toBe(error);
 	});
 
 	it("SUBSCRIBE_START: sets isSubscribing to true and clears error", () => {
@@ -165,7 +197,7 @@ describe("serialReducer", () => {
 			};
 			const next = serialReducer(initialState, {
 				type: "RECEIVE_DATA",
-				entry,
+				entries: [entry],
 				maxReceivedDataCount: 1000,
 			});
 			expect(next.receivedData).toEqual([entry]);
@@ -179,7 +211,7 @@ describe("serialReducer", () => {
 			};
 			const next = serialReducer(initialState, {
 				type: "RECEIVE_DATA",
-				entry,
+				entries: [entry],
 				maxReceivedDataCount: 1000,
 			});
 			expect(next.receivedData).toEqual([entry]);
@@ -201,7 +233,7 @@ describe("serialReducer", () => {
 			};
 			const next = serialReducer(prev, {
 				type: "RECEIVE_DATA",
-				entry: newEntry,
+				entries: [newEntry],
 				maxReceivedDataCount: 2,
 			});
 			expect(next.receivedData).toEqual([entries[1], newEntry]);
@@ -231,7 +263,7 @@ describe("serialReducer", () => {
 			};
 			const next = serialReducer(prev, {
 				type: "RECEIVE_DATA",
-				entry: newEntry,
+				entries: [newEntry],
 				maxReceivedDataCount: 2,
 			});
 			expect(next.receivedData).toEqual([entries[1], newEntry]);
@@ -254,10 +286,40 @@ describe("serialReducer", () => {
 			};
 			const next = serialReducer(prev, {
 				type: "RECEIVE_DATA",
-				entry: newEntry,
+				entries: [newEntry],
 				maxReceivedDataCount: 5,
 			});
 			expect(next.receivedData).toEqual([entry, newEntry]);
+		});
+		it("appends several entries at once and trims from the front", () => {
+			const prev: SerialReducerState = {
+				...initialState,
+				receivedData: [
+					{ mode: "text", timestamp: new Date(), value: "a" },
+					{ mode: "text", timestamp: new Date(), value: "b" },
+				],
+			};
+			const c = { mode: "text" as const, timestamp: new Date(), value: "c" };
+			const d = { mode: "text" as const, timestamp: new Date(), value: "d" };
+			const next = serialReducer(prev, {
+				type: "RECEIVE_DATA",
+				entries: [c, d],
+				maxReceivedDataCount: 3,
+			});
+			expect(next.receivedData).toEqual([prev.receivedData[1], c, d]);
+		});
+
+		it("returns the same state for an empty batch", () => {
+			const prev: SerialReducerState = {
+				...initialState,
+				receivedData: [{ mode: "text", timestamp: new Date(), value: "a" }],
+			};
+			const next = serialReducer(prev, {
+				type: "RECEIVE_DATA",
+				entries: [],
+				maxReceivedDataCount: 3,
+			});
+			expect(next).toBe(prev);
 		});
 	});
 
@@ -268,6 +330,11 @@ describe("serialReducer", () => {
 		};
 		const next = serialReducer(prev, { type: "CLEAR_RECEIVED_DATA" });
 		expect(next.receivedData).toEqual([]);
+	});
+
+	it("CLEAR_RECEIVED_DATA: returns the same state when already empty", () => {
+		const next = serialReducer(initialState, { type: "CLEAR_RECEIVED_DATA" });
+		expect(next).toBe(initialState);
 	});
 
 	describe("unknown action", () => {

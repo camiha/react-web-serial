@@ -49,8 +49,11 @@ export interface UseSerialPortParams {
 
 export interface UseSerialPortReturn
 	extends SerialPortState,
-		SerialPortActions {
+		Omit<SerialPortActions, "startSubscribe"> {
 	connect: () => Promise<void>;
+	// NOTE: the hook binds `maxReceivedDataCount` and `mode` from its params,
+	// so its startSubscribe takes no arguments (unlike SerialContextValue).
+	startSubscribe: () => void;
 }
 
 export interface SerialContextValue extends SerialPortState, SerialPortActions {

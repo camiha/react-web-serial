@@ -1,9 +1,10 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useContext, useState } from "react";
+import { StrictMode, useContext, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SerialContext } from "./context";
 import { useSerialPort } from "./hook";
 import { SerialProvider } from "./provider";
+import { FakeSerialPort } from "./test/fake-serial-port";
 
 const MockConsumer = () => {
 	const context = useContext(SerialContext);
@@ -123,9 +124,13 @@ const MockConsumer = () => {
 describe("SerialProvider", () => {
 	const originalSerial = Object.getOwnPropertyDescriptor(navigator, "serial");
 
+	// NOTE: the store registers a "disconnect" listener on the port, so the mock
+	// needs the EventTarget methods even though these tests never fire it.
 	const createMockPort = () => ({
 		open: vi.fn().mockResolvedValue(undefined),
 		close: vi.fn().mockResolvedValue(undefined),
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn(),
 		readable: null,
 		writable: null,
 	});
@@ -539,9 +544,9 @@ describe("SerialProvider", () => {
 			expect(mockPort.close).not.toHaveBeenCalled();
 		});
 
-		it("sets error and resets port state on disconnect failure", async () => {
+		it("sets error and keeps the port on disconnect failure so it can be retried", async () => {
 			const mockPort = createMockPort();
-			mockPort.close.mockRejectedValue(new Error("Close failed"));
+			mockPort.close.mockRejectedValueOnce(new Error("Close failed"));
 			await renderAndConnect(mockPort);
 
 			await act(async () => {
@@ -552,9 +557,19 @@ describe("SerialProvider", () => {
 				expect(screen.getByTestId("error").textContent).toBe("Close failed");
 			});
 
-			// port and connection state are reset on disconnect error
-			expect(screen.getByTestId("isConnected").textContent).toBe("false");
+			// NOTE: close() failed, so the port is still open and stays in the state
+			expect(screen.getByTestId("isConnected").textContent).toBe("true");
+			expect(screen.getByTestId("port").textContent).toBe("exists");
+
+			await act(async () => {
+				screen.getByText("disconnect").click();
+			});
+
+			await waitFor(() => {
+				expect(screen.getByTestId("isConnected").textContent).toBe("false");
+			});
 			expect(screen.getByTestId("port").textContent).toBe("null");
+			expect(screen.getByTestId("error").textContent).toBe("null");
 		});
 
 		it("sets fallback error for non-Error thrown values during disconnect", async () => {
@@ -572,8 +587,8 @@ describe("SerialProvider", () => {
 				);
 			});
 
-			expect(screen.getByTestId("isConnected").textContent).toBe("false");
-			expect(screen.getByTestId("port").textContent).toBe("null");
+			expect(screen.getByTestId("isConnected").textContent).toBe("true");
+			expect(screen.getByTestId("port").textContent).toBe("exists");
 		});
 
 		it("cancels connection when disconnect is called during connect", async () => {
@@ -1325,6 +1340,166 @@ describe("SerialProvider", () => {
 					JSON.stringify(["c", "d"]),
 				);
 			});
+		});
+	});
+
+	describe("state that changes outside React", () => {
+		// NOTE: a SerialPort built on real Web Streams, so that the "disconnect"
+		// event and stream locks behave as in the browser.
+		const setupFakePort = () => {
+			const port = new FakeSerialPort();
+			Object.defineProperty(navigator, "serial", {
+				value: { requestPort: vi.fn().mockResolvedValue(port.asSerialPort()) },
+				writable: true,
+				configurable: true,
+			});
+			return port;
+		};
+
+		it("receives data under StrictMode", async () => {
+			const port = setupFakePort();
+			render(
+				<StrictMode>
+					<SerialProvider>
+						<MockConsumer />
+					</SerialProvider>
+				</StrictMode>,
+			);
+
+			await act(async () => {
+				screen.getByText("connect(with options)").click();
+			});
+			await waitFor(() => {
+				expect(screen.getByTestId("isConnected").textContent).toBe("true");
+			});
+
+			await act(async () => {
+				screen.getByText("startSubscribe").click();
+			});
+			await act(async () => {
+				port.emit("hello");
+			});
+
+			await waitFor(() => {
+				expect(screen.getByTestId("receivedData").textContent).toBe(
+					JSON.stringify(["hello"]),
+				);
+			});
+			expect(port.openCalls).toHaveLength(1);
+		});
+
+		it("reflects the device being removed while subscribing", async () => {
+			const port = setupFakePort();
+			render(
+				<SerialProvider>
+					<MockConsumer />
+				</SerialProvider>,
+			);
+
+			await act(async () => {
+				screen.getByText("connect(with options)").click();
+			});
+			await waitFor(() => {
+				expect(screen.getByTestId("isConnected").textContent).toBe("true");
+			});
+			await act(async () => {
+				screen.getByText("startSubscribe").click();
+			});
+			await waitFor(() => {
+				expect(screen.getByTestId("isSubscribing").textContent).toBe("true");
+			});
+
+			await act(async () => {
+				port.simulateDeviceRemoval();
+			});
+
+			await waitFor(() => {
+				expect(screen.getByTestId("isConnected").textContent).toBe("false");
+			});
+			expect(screen.getByTestId("isSubscribing").textContent).toBe("false");
+			expect(screen.getByTestId("port").textContent).toBe("null");
+			expect(screen.getByTestId("error").textContent).toBe("null");
+		});
+
+		it("closes the port on unmount even while subscribing", async () => {
+			const port = setupFakePort();
+			const { unmount } = render(
+				<SerialProvider>
+					<MockConsumer />
+				</SerialProvider>,
+			);
+
+			await act(async () => {
+				screen.getByText("connect(with options)").click();
+			});
+			await waitFor(() => {
+				expect(screen.getByTestId("isConnected").textContent).toBe("true");
+			});
+			await act(async () => {
+				screen.getByText("startSubscribe").click();
+			});
+			expect(port.readable?.locked).toBe(true);
+
+			unmount();
+
+			await waitFor(() => {
+				expect(port.isOpen).toBe(false);
+			});
+		});
+	});
+
+	describe("useSerialPort callback identity", () => {
+		const IdentityConsumer = () => {
+			const [, rerender] = useState(0);
+			const [baudRate, setBaudRate] = useState(9600);
+			const { connect, startSubscribe } = useSerialPort({
+				options: { baudRate },
+			});
+			const seen = useState(() => new Set<unknown>())[0];
+			useEffect(() => {
+				seen.add(connect);
+				seen.add(startSubscribe);
+			});
+			return (
+				<div>
+					<span data-testid="identities">{seen.size}</span>
+					<button type="button" onClick={() => rerender((n) => n + 1)}>
+						rerender
+					</button>
+					<button type="button" onClick={() => setBaudRate(115200)}>
+						changeBaud
+					</button>
+					<button type="button" onClick={connect}>
+						connect
+					</button>
+				</div>
+			);
+		};
+
+		it("keeps connect and startSubscribe stable across re-renders while using the latest params", async () => {
+			const mockPort = createMockPort();
+			const { requestPort } = setupSerialMock(mockPort);
+			render(
+				<SerialProvider>
+					<IdentityConsumer />
+				</SerialProvider>,
+			);
+
+			await act(async () => {
+				screen.getByText("rerender").click();
+			});
+			await act(async () => {
+				screen.getByText("changeBaud").click();
+			});
+			expect(screen.getByTestId("identities").textContent).toBe("2");
+
+			await act(async () => {
+				screen.getByText("connect").click();
+			});
+			await waitFor(() => {
+				expect(requestPort).toHaveBeenCalledTimes(1);
+			});
+			expect(mockPort.open).toHaveBeenCalledWith({ baudRate: 115200 });
 		});
 	});
 });
