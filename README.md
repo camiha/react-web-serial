@@ -129,6 +129,14 @@ type SerialReceivedDataEntry =
   | { mode: "binary"; timestamp: Date; value: Uint8Array };
 ```
 
+## Behavior notes
+
+- Serial state lives outside React in a store that the provider observes with `useSyncExternalStore`. Re-renders and StrictMode's double effects never open, close or re-lock the port.
+- Received chunks are published to `receivedData` at most once per ~16 ms (roughly one frame), so a chatty device does not cause a render per chunk.
+- When the device is removed (the port fires `disconnect`), `isConnected`, `isSubscribing` and `port` are reset. A read error that preceded the removal is kept in `error`.
+- If `port.close()` fails, `port` and `isConnected` are kept so that `disconnect()` can be retried; `error` holds the failure.
+- `disconnect()` releases the reader and waits for queued writes before calling `port.close()`, which rejects while a stream is locked.
+
 ## Browser support
 
 Web Serial API is available in Chromium-based browsers (Chrome, Edge, Opera). See [Can I use](https://caniuse.com/web-serial) for details.
