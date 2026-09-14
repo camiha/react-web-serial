@@ -21,7 +21,7 @@ import { SerialProvider, useSerialPort } from "react-web-serial";
 
 const SerialMonitor = () => {
   const {
-    isAvailableSerialApi,
+    isSerialSupported,
     status,
     isConnected,
     isReading,
@@ -38,7 +38,7 @@ const SerialMonitor = () => {
     options: { baudRate: 9600 },
   });
 
-  if (!isAvailableSerialApi) {
+  if (!isSerialSupported) {
     return <p>Web Serial API is not supported in this browser.</p>;
   }
 
@@ -131,7 +131,7 @@ All parameters are optional defaults. An argument passed to `connect()` or `star
 
 | Name | Type | Description |
 |------|------|-------------|
-| `isAvailableSerialApi` | `boolean` | Whether the browser supports Web Serial API |
+| `isSerialSupported` | `boolean` | Whether the browser supports Web Serial API |
 | `status` | `"idle" \| "connecting" \| "connected" \| "disconnecting"` | Connection status |
 | `isConnecting` | `boolean` | `status === "connecting"` |
 | `isConnected` | `boolean` | `status === "connected"` |

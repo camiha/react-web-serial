@@ -32,7 +32,7 @@ export interface StartReadingOptions {
 }
 
 export interface SerialPortState {
-	isAvailableSerialApi: boolean;
+	isSerialSupported: boolean;
 	status: SerialConnectionStatus;
 	port: SerialPortInfo | null;
 	isConnecting: boolean;

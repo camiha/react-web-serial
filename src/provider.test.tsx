@@ -50,8 +50,8 @@ const Consumer = ({ params }: { params?: UseSerialPortParams }) => {
 
 	return (
 		<div>
-			<span data-testid="isAvailableSerialApi">
-				{String(serial.isAvailableSerialApi)}
+			<span data-testid="isSerialSupported">
+				{String(serial.isSerialSupported)}
 			</span>
 			<span data-testid="status">{serial.status}</span>
 			<span data-testid="isConnecting">{String(serial.isConnecting)}</span>
@@ -133,16 +133,16 @@ const expectText = (testId: string, expected: string) =>
 
 describe("SerialProvider", () => {
 	describe("Web Serial API availability", () => {
-		it("isAvailableSerialApi is true when navigator.serial exists", () => {
+		it("isSerialSupported is true when navigator.serial exists", () => {
 			installSerial();
 			renderConsumer();
-			expect(text("isAvailableSerialApi")).toBe("true");
+			expect(text("isSerialSupported")).toBe("true");
 		});
 
-		it("isAvailableSerialApi is false and connect fails when navigator.serial is missing", async () => {
+		it("isSerialSupported is false and connect fails when navigator.serial is missing", async () => {
 			removeSerial();
 			renderConsumer();
-			expect(text("isAvailableSerialApi")).toBe("false");
+			expect(text("isSerialSupported")).toBe("false");
 			await click("connect");
 			await expectText("lastResult", "false");
 			expect(text("error")).toBe(

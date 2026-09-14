@@ -31,7 +31,7 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 	);
 	// NOTE: report `false` on the server and during hydration so the markup
 	// matches; the client value takes over right after hydration.
-	const isAvailableSerialApi = useSyncExternalStore(
+	const isSerialSupported = useSyncExternalStore(
 		subscribeToNothing,
 		() => store.isAvailable,
 		getServerAvailability,
@@ -45,7 +45,7 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 
 	const contextValue = useMemo<UseSerialPortReturn>(
 		() => ({
-			isAvailableSerialApi,
+			isSerialSupported,
 			status: state.status,
 			port: state.port as SerialPortInfo | null,
 			isConnecting: state.status === "connecting",
@@ -63,7 +63,7 @@ export const SerialProvider = ({ children }: SerialProviderProps) => {
 			clearError: store.clearError,
 			clearReceivedData: store.clearReceivedData,
 		}),
-		[store, state, isAvailableSerialApi],
+		[store, state, isSerialSupported],
 	);
 
 	// NOTE: <Context> as a provider is React 19 only. Use <Context.Provider> to

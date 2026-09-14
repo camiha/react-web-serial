@@ -13,7 +13,7 @@ const formatValue = (entry: SerialReceivedDataEntry) =>
 function App() {
 	const [baudRate, setBaudRate] = useState(9600);
 	const {
-		isAvailableSerialApi,
+		isSerialSupported,
 		status,
 		isConnected,
 		isReading,
@@ -30,7 +30,7 @@ function App() {
 		clearReceivedData,
 	} = useSerialPort({ options: { baudRate } });
 
-	if (!isAvailableSerialApi) {
+	if (!isSerialSupported) {
 		return <p>Web Serial API is not supported in this browser.</p>;
 	}
 
