@@ -31,11 +31,8 @@ function ReceivedList() {
 			</p>
 			{receivedData.length > 0 && (
 				<ul>
-					{receivedData.map((entry, index) => (
-						// NOTE: several chunks can share the same millisecond, so the
-						// timestamp alone is not a unique key.
-						// biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only and have no natural id
-						<li key={index}>
+					{receivedData.map((entry) => (
+						<li key={entry.id}>
 							{entry.timestamp.toISOString()} - {formatValue(entry)}
 						</li>
 					))}

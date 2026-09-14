@@ -73,8 +73,8 @@ const SerialMonitor = () => {
       )}
 
       <ul>
-        {receivedData.map((entry, i) => (
-          <li key={i}>
+        {receivedData.map((entry) => (
+          <li key={entry.id}>
             {entry.mode === "text" ? entry.value : Array.from(entry.value).join(", ")}
           </li>
         ))}
@@ -188,9 +188,13 @@ Every action reports its outcome through its return value; `error` additionally 
 ```ts
 type SerialDataMode = "text" | "binary";
 
+// `id` increases per entry and is never reused, so it works as a React key
+// (several chunks can share one timestamp). It is unique within one
+// SerialProvider; combine it with a port name if you merge lists from
+// several providers.
 type SerialReceivedDataEntry =
-  | { mode: "text"; timestamp: Date; value: string }
-  | { mode: "binary"; timestamp: Date; value: Uint8Array };
+  | { id: number; mode: "text"; timestamp: Date; value: string }
+  | { id: number; mode: "binary"; timestamp: Date; value: Uint8Array };
 
 interface SerialConnectParams {
   options?: SerialOptions;

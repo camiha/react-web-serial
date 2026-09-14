@@ -1,8 +1,11 @@
 export type SerialDataMode = "text" | "binary";
 
+// NOTE: `id` increases by one per entry for the lifetime of the store and is
+// never reused, so it is a stable React key even after old entries are
+// trimmed away; several chunks can share the same timestamp.
 export type SerialReceivedDataEntry =
-	| { mode: "text"; timestamp: Date; value: string }
-	| { mode: "binary"; timestamp: Date; value: Uint8Array };
+	| { id: number; mode: "text"; timestamp: Date; value: string }
+	| { id: number; mode: "binary"; timestamp: Date; value: Uint8Array };
 
 export type SerialConnectionStatus =
 	| "idle"

@@ -90,6 +90,7 @@ export class SerialStore {
 	private writeQueue: Promise<unknown> = Promise.resolve();
 
 	private pending: SerialReceivedDataEntry[] = [];
+	private nextEntryId = 0;
 	private pendingMaxCount = DEFAULT_MAX_RECEIVED_DATA_COUNT;
 	private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -409,8 +410,12 @@ export class SerialStore {
 		}
 	}
 
-	private enqueue(entry: SerialReceivedDataEntry): void {
-		this.pending.push(entry);
+	private enqueue(entry: Omit<SerialReceivedDataEntry, "id">): void {
+		this.nextEntryId += 1;
+		this.pending.push({
+			...entry,
+			id: this.nextEntryId,
+		} as SerialReceivedDataEntry);
 		// NOTE: keep the pending batch within the limit too, so a throttled timer
 		// (hidden tab) cannot grow it past what flush() would keep anyway.
 		if (this.pending.length > this.pendingMaxCount) {

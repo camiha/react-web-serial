@@ -588,6 +588,19 @@ describe("SerialStore", () => {
 			expect(listener).toHaveBeenCalledTimes(1);
 		});
 
+		it("gives every entry a unique increasing id that survives trimming", async () => {
+			const { store, port } = await connected();
+			store.startReading({ maxReceivedDataCount: 2 });
+			port.emit("a");
+			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["a"]));
+			port.emit("b");
+			port.emit("c");
+			await vi.waitFor(() => expect(receivedValues(store)).toEqual(["b", "c"]));
+			// NOTE: "a" (id 1) was trimmed away; the survivors keep their ids.
+			const ids = store.getSnapshot().receivedData.map((entry) => entry.id);
+			expect(ids).toEqual([2, 3]);
+		});
+
 		it("keeps only the last maxReceivedDataCount entries", async () => {
 			const { store, port } = await connected();
 			store.startReading({ maxReceivedDataCount: 2 });
